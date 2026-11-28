@@ -38,7 +38,6 @@ import { formatCurrency, formatPricePerKg } from '../utils/formatters.js';
 import { getUserCacheKey, readCache, writeCache } from '../utils/cache.js';
 import { buildBatchDisplayNames } from '../utils/batchNames.js';
 import { shouldResetFeedForecastAi } from '../utils/feedForecastAiState.js';
-import { calculateTotalRecordedCosts } from '../utils/financialSummary.js';
 import { getAiErrorMessage } from '../utils/aiErrorMessages.js';
 
 // ────────────────────────────────────────────────────────────────
@@ -56,10 +55,7 @@ const hasDisplayablePrice = (point) => {
 };
 const availablePricePoints = (points) => (Array.isArray(points) ? points.filter(hasDisplayablePrice) : []);
 
-const getEstimatedBatchTotalWeightKg = (batch, weightTotals) => {
-  const totalWeight = Number(weightTotals[String(batch?.id)]);
-  return Number.isFinite(totalWeight) && totalWeight > 0 ? totalWeight : 0;
-};
+
 
 const getAnalysisText = (value) => (typeof value === 'string' ? value.trim() : '');
 const hashAnalysisInputs = (inputs) => {
@@ -82,14 +78,13 @@ export default function AnalyticsReportsScreen() {
   const [batches, setBatches] = useState([]);
   const [batchTotalWeights, setBatchTotalWeights] = useState({});
   const [batchWeightLoading, setBatchWeightLoading] = useState(false);
-  const [batchWeightError, setBatchWeightError] = useState(null);
   const [sales, setSales] = useState([]);
   const [soldReportBatches, setSoldReportBatches] = useState([]);
   const [feedRecords, setFeedRecords] = useState([]);
   const [vaccinationRecords, setVaccinationRecords] = useState([]);
   const [expenses, setExpenses] = useState([]);
-  const [costRecordsScope, setCostRecordsScope] = useState(null);
   const [financial, setFinancial] = useState(null);
+  const [financialLoading, setFinancialLoading] = useState(false);
   const [financialError, setFinancialError] = useState(null);
   const [feedStock, setFeedStock] = useState([]);
   const [feedForecast, setFeedForecast] = useState(null);
@@ -182,7 +177,6 @@ export default function AnalyticsReportsScreen() {
         setFeedRecords(data.feedRecords);
         setVaccinationRecords(data.vaccinationRecords);
         setExpenses(data.expenses);
-        setCostRecordsScope(dateRange);
       }
       const [batchesResponse, salesResponse, soldResponse] = await Promise.all([
         fetch(`${API_BASE}/pigs/all?all=true`, { headers: getAuthHeaders(), signal, cache: 'no-store' }),
@@ -228,13 +222,13 @@ export default function AnalyticsReportsScreen() {
   useEffect(() => {
     if (batches.length === 0) {
       setBatchTotalWeights({});
-      setBatchWeightError(null);
+
       setBatchWeightLoading(false);
       return undefined;
     }
     const controller = new AbortController();
     setBatchWeightLoading(true);
-    setBatchWeightError(null);
+
     fetch(`${API_BASE}/reports/batch-weight-summary`, {
       headers: getAuthHeaders(),
       signal: controller.signal,
@@ -250,7 +244,6 @@ export default function AnalyticsReportsScreen() {
     }).catch((err) => {
       if (err.name === 'AbortError') return;
       setBatchTotalWeights({});
-      setBatchWeightError('Total batch weights are unavailable. Refresh to try again.');
     }).finally(() => {
       if (!controller.signal.aborted) setBatchWeightLoading(false);
     });
@@ -502,13 +495,21 @@ export default function AnalyticsReportsScreen() {
     const controller = new AbortController();
     setFinancial(null);
     setFinancialError(null);
+    setFinancialLoading(true);
     const batch = batches.find((row) => row.batch_code === selectedBatch);
-    if (selectedBatch !== 'All Batches' && !batch) return () => controller.abort();
-    const batchQuery = batch ? `&batch_id=${encodeURIComponent(batch.id)}` : '';
-    const financialCacheKey = `analytics-financial:${getUserCacheKey()}:${dateRange}:${batch?.id || 'all'}`;
-    const cachedFinancial = readCache(financialCacheKey);
-    if (cachedFinancial) setFinancial(cachedFinancial);
-    fetch(`${API_BASE}/reports/financial?${getDateQuery()}${batchQuery}`, {
+    if (selectedBatch !== 'All Batches' && !batch) {
+      setFinancialLoading(false);
+      return () => controller.abort();
+    }
+    const query = new URLSearchParams(getDateQuery());
+    if (batch?.id) query.set('batch_id', batch.id);
+    const selectedPricePoint = pricePoints.find((point) => point.location === selectedPriceLocation);
+    const selectedPrice = Number(selectedPricePoint?.pricePhpPerKg);
+    const referencePrice = Number(pigPriceReference?.pricePhpPerKg);
+    if (Number.isFinite(selectedPrice) && selectedPrice > 0) query.set('selected_price_per_kg', String(selectedPrice));
+    if (Number.isFinite(referencePrice) && referencePrice > 0) query.set('reference_price_per_kg', String(referencePrice));
+    if (selectedPrice > 0 && selectedPriceLocation) query.set('price_source', selectedPriceLocation);
+    fetch(`${API_BASE}/reports/financial?${query.toString()}`, {
       headers: getAuthHeaders(), signal: controller.signal,
     }).then(async (response) => {
       const result = await response.json();
@@ -517,12 +518,14 @@ export default function AnalyticsReportsScreen() {
       setFinancialError(result.data.salesAvailable === false
         ? 'Recorded sales are unavailable because the harvest sales ledger is not accessible. Apply the financial migrations in Supabase SQL Editor.'
         : null);
-      writeCache(financialCacheKey, result.data);
+
     }).catch((err) => {
-      if (err.name !== 'AbortError') setFinancialError('Recorded financial results unavailable. Please refresh.');
+      if (err.name !== 'AbortError') setFinancialError(err.message || 'Recorded financial results unavailable. Please refresh.');
+    }).finally(() => {
+      if (!controller.signal.aborted) setFinancialLoading(false);
     });
     return () => controller.abort();
-  }, [dateRange, selectedBatch, batches]);
+  }, [dateRange, selectedBatch, batches, feedRecords, vaccinationRecords, expenses, pricePoints, selectedPriceLocation, pigPriceReference]);
 
   useEffect(() => {
     if (!pigPriceBasisLoaded) return;
@@ -573,72 +576,11 @@ export default function AnalyticsReportsScreen() {
     [expenses, batches, selectedBatch]
   );
 
-  // ---------- Currency helper ----------
-
-
-  // Usage records use immutable transaction-time prices. Legacy rows without a snapshot are not revalued.
-  const getFeedCost = () => {
-    let total = 0;
-    filteredFeedRecords.forEach((rec) => {
-      const qty = Number(rec.quantity_kg);
-      const priceAtUsage = Number(rec.unit_price_at_usage);
-      if (Number.isFinite(qty) && qty >= 0 && Number.isFinite(priceAtUsage) && priceAtUsage >= 0) {
-        total += qty * priceAtUsage;
-      }
-    });
-    return Math.round(total * 100) / 100;
-  };
-  const totalFeedCost = useMemo(() => getFeedCost(), [filteredFeedRecords]);
-  const vaccineCostSummary = useMemo(() => {
-    let total = 0;
-    let missingCount = 0;
-    filteredVaccinationRecords.forEach((record) => {
-      if (record.dosage === null || record.dosage === undefined || record.dosage === ''
-        || record.price_per_dose_at_usage === null || record.price_per_dose_at_usage === undefined || record.price_per_dose_at_usage === '') {
-        missingCount += 1;
-        return;
-      }
-      const dosage = Number(record.dosage);
-      const priceAtUsage = Number(record.price_per_dose_at_usage);
-      if (!Number.isSafeInteger(dosage) || dosage <= 0 || !Number.isFinite(priceAtUsage) || priceAtUsage < 0) {
-        missingCount += 1;
-        return;
-      }
-      total += dosage * priceAtUsage;
-    });
-    return { total: missingCount ? null : Math.round(total * 100) / 100, missingCount };
-  }, [filteredVaccinationRecords]);
-  const totalVaccineCost = vaccineCostSummary.total;
-  const totalRecordedCosts = calculateTotalRecordedCosts({
-    expenses: filteredExpenses,
-    feedCost: totalFeedCost,
-    vaccineCost: totalVaccineCost,
-    recordsScope: costRecordsScope,
-    currentScope: dateRange,
-  });
-  const selectedBatches = selectedBatch === 'All Batches'
-    ? batches.filter((b) => b.status?.toLowerCase() === 'active')
-    : batches.filter((b) => b.batch_code === selectedBatch && b.status?.toLowerCase() === 'active');
-  const referencePrice = Number(pigPriceReference?.pricePhpPerKg);
+  // Backend-owned, persisted report values; the client only formats them for display.
+  const financialSummary = financial?.financialSummary || null;
   const selectedPricePoint = pricePoints.find((point) => point.location === selectedPriceLocation);
   const selectedPrice = Number(selectedPricePoint?.pricePhpPerKg);
-  const chosenPrice = selectedPrice > 0 ? selectedPrice : referencePrice;
-  const salesRevenue = selectedBatches.reduce((sum, batch) => {
-    const recordedPrice = Number(batch.sale_price_per_kg);
-    const price = selectedPrice > 0
-      ? selectedPrice
-      : recordedPrice > 0
-        ? recordedPrice
-        : referencePrice > 0
-          ? referencePrice
-          : 0;
-    return price > 0 ? sum + getEstimatedBatchTotalWeightKg(batch, batchTotalWeights) * price : sum;
-  }, 0);
-  const estimateAvailable = !loading && !error && !batchWeightLoading && !batchWeightError && selectedBatches.length > 0 && selectedBatches.every((batch) => getEstimatedBatchTotalWeightKg(batch, batchTotalWeights) > 0 && (selectedPrice > 0 || Number(batch.sale_price_per_kg) > 0 || referencePrice > 0));
-  const estimateLoading = selectedBatches.length > 0 && (loading || batchWeightLoading || !pigPriceBasisLoaded);
-  const hasRecordedSalePrice = selectedBatches.some((batch) => Number(batch.sale_price_per_kg) > 0);
-  const usesSelectedPrice = selectedPrice > 0 && selectedBatches.length > 0;
-  const usesProvincialEstimate = !usesSelectedPrice && !hasRecordedSalePrice && referencePrice > 0 && selectedBatches.length > 0;
+  const referencePrice = Number(pigPriceReference?.pricePhpPerKg);
 
   // ---------- Computed data for charts ----------
 
@@ -1285,7 +1227,9 @@ export default function AnalyticsReportsScreen() {
             <div className="analytics-summary-card bg-white/20 backdrop-blur-lg rounded-2xl p-4 border border-white/30 shadow-lg">
               <div className="analytics-summary-label mb-2 text-xs text-gray-700 font-semibold uppercase tracking-wide">Total recorded costs (period)</div>
               <div className="analytics-summary-value font-bold text-gray-900">
-                {totalRecordedCosts == null ? (loading ? 'Loading…' : 'Unavailable') : formatCurrency(totalRecordedCosts)}
+                {financialSummary?.totalRecordedCosts == null
+                  ? financialLoading ? 'Calculating…' : 'Unavailable'
+                  : formatCurrency(financialSummary.totalRecordedCosts)}
               </div>
             </div>
             <div className="analytics-summary-card bg-white/20 backdrop-blur-lg rounded-2xl p-4 border border-white/30 shadow-lg">
@@ -1554,74 +1498,67 @@ export default function AnalyticsReportsScreen() {
           <div className="bg-white/20 backdrop-blur-lg rounded-2xl border border-white/30 p-4 shadow-lg mb-4">
             <h3 className="font-semibold text-gray-900 mb-3">Financial Summary</h3>
             <div className="space-y-2 mb-3 text-sm">
-              <div className="analytics-cost-row flex justify-between"><span>Actual recorded sales (period)</span><strong className="analytics-financial-value">{financial ? formatCurrency(financial.actualRevenue) : 'Unavailable'}</strong></div>
-              <div className="analytics-cost-row flex justify-between"><span>Manual expenses (period)</span><strong className="analytics-financial-value">{financial ? formatCurrency(financial.recordedExpenses) : 'Unavailable'}</strong></div>
-              <div className="analytics-cost-row flex justify-between"><span>Recorded ledger profit (sales minus manual expenses)</span><strong className="analytics-financial-value">{financial ? formatCurrency(financial.recordedProfit) : 'Unavailable'}</strong></div>
+              <div className="analytics-cost-row flex justify-between"><span>Actual recorded sales (period)</span><strong className="analytics-financial-value">{financialSummary?.actualRevenue == null ? 'Unavailable' : formatCurrency(financialSummary.actualRevenue)}</strong></div>
+              <div className="analytics-cost-row flex justify-between"><span>Manual expenses (period)</span><strong className="analytics-financial-value">{financialSummary?.recordedExpenses == null ? 'Unavailable' : formatCurrency(financialSummary.recordedExpenses)}</strong></div>
+              <div className="analytics-cost-row flex justify-between"><span>Recorded ledger profit (sales minus manual expenses)</span><strong className="analytics-financial-value">{financialSummary?.recordedProfit == null ? 'Unavailable' : formatCurrency(financialSummary.recordedProfit)}</strong></div>
 
               {financialError && <p className="text-xs text-red-700">{financialError}</p>}
             </div>
 
-            {batchWeightError && <p className="text-xs text-amber-800 mb-2">{batchWeightError}</p>}
-            {batchWeightLoading && <p className="text-xs text-gray-600 mb-2">Calculating total batch weight…</p>}
+            {financialLoading && <p className="text-xs text-gray-600 mb-2">Loading stored financial summary…</p>}
             <div className="space-y-2 mb-3">
               <div className="analytics-cost-row flex items-center justify-between text-sm">
                 <span className="text-gray-700">Estimated standing batch value (total recorded weight)</span>
                 <span className="analytics-financial-value font-bold text-green-600">
-                  {estimateAvailable ? formatCurrency(salesRevenue) : 'Unavailable'}
+                  {financialSummary?.standingValueAvailable ? formatCurrency(financialSummary.standingValue) : 'Unavailable'}
                 </span>
               </div>
-              {usesSelectedPrice && (
+              {financialSummary?.priceBasis && (
                 <div className="text-[10px] text-green-700 mb-2">
-                  Standing value estimate uses the selected {selectedPriceLocation} price of {formatPricePerKg(chosenPrice)} per kg.
-                </div>
-              )}
-              {usesProvincialEstimate && (
-                <div className="text-[10px] text-amber-700 mb-2">
-                  Estimated value uses the latest Batangas provincial farmgate reference.
+                  Standing value estimate uses {financialSummary.priceBasis}{financialSummary.pricePerKg == null ? '' : ` at ${formatPricePerKg(financialSummary.pricePerKg)} per kg`}.
                 </div>
               )}
               <div className="border-t border-white/30 pt-2">
                 <div className="text-xs text-gray-600 mb-2">Expenses:</div>
                 <div className="analytics-cost-row flex items-center justify-between text-sm mb-1">
                   <span className="text-gray-700 ml-2">Feeds (transaction-time cost)</span>
-                  <span className="analytics-financial-value text-gray-900">{formatCurrency(totalFeedCost)}</span>
+                  <span className="analytics-financial-value text-gray-900">{financialSummary?.feedUsageCost == null ? 'Unavailable' : formatCurrency(financialSummary.feedUsageCost)}</span>
                 </div>
                 <div className="analytics-cost-row flex items-center justify-between text-sm mb-1">
                   <span className="text-gray-700 ml-2">Vaccines (transaction-time cost)</span>
-                  <span className="analytics-financial-value text-gray-900">{totalVaccineCost == null ? 'Unavailable' : formatCurrency(totalVaccineCost)}</span>
+                  <span className="analytics-financial-value text-gray-900">{financialSummary?.vaccineUsageCost == null ? 'Unavailable' : formatCurrency(financialSummary.vaccineUsageCost)}</span>
                 </div>
-                {vaccineCostSummary.missingCount > 0 && (
+                {(financialSummary?.missingFeedCostCount || 0) > 0 && (
                   <div className="ml-2 mb-2 text-xs text-amber-700">
-                    {vaccineCostSummary.missingCount} vaccination record(s) lack a valid dose or transaction-time price; vaccine and total costs are unavailable.
+                    {financialSummary.missingFeedCostCount} feed record(s) lack a valid transaction-time quantity or price; feed and total costs are unavailable.
                   </div>
                 )}
-                {expenseBreakdown.length > 0 && (
+                {(financialSummary?.missingVaccineCostCount || 0) > 0 && (
+                  <div className="ml-2 mb-2 text-xs text-amber-700">
+                    {financialSummary.missingVaccineCostCount} vaccination record(s) lack a valid dose or transaction-time price; vaccine and total costs are unavailable.
+                  </div>
+                )}
+                {(financial?.expenseCount || 0) > 0 && (
                   <div className="analytics-cost-row flex items-center justify-between text-sm mb-1">
                     <span className="text-gray-700 ml-2">Recorded expenses</span>
-                    <span className="analytics-financial-value text-gray-900">
-                      {formatCurrency(
-                        filteredExpenses.reduce((sum, e) => sum + Number(e.amount), 0)
-                      )}
-                    </span>
+                    <span className="analytics-financial-value text-gray-900">{financialSummary?.recordedExpenses == null ? 'Unavailable' : formatCurrency(financialSummary.recordedExpenses)}</span>
                   </div>
                 )}
                 <div className="analytics-cost-row flex items-center justify-between text-sm font-semibold border-t border-white/30 pt-2 mt-2">
                   <span className="text-gray-900">Total recorded costs (period)</span>
-                  <span className="analytics-financial-value text-red-600">{totalRecordedCosts == null ? 'Unavailable' : formatCurrency(totalRecordedCosts)}</span>
+                  <span className="analytics-financial-value text-red-600">{financialSummary?.totalRecordedCosts == null ? 'Unavailable' : formatCurrency(financialSummary.totalRecordedCosts)}</span>
                 </div>
               </div>
               <div className="analytics-net-summary flex items-center justify-between bg-green-100/60 rounded-lg p-3 mt-3">
                 <span className="analytics-net-summary-label font-bold text-gray-900">Estimated value less recorded costs</span>
                 <div className="analytics-net-summary-details text-right">
                   <div className="analytics-net-summary-amount text-2xl font-bold text-green-600">
-                    {estimateAvailable && totalRecordedCosts != null
-                      ? formatCurrency(salesRevenue - totalRecordedCosts)
-                      : estimateLoading ? 'Calculating…' : 'Unavailable'}
+                    {financialSummary?.standingValueLessCosts == null ? 'Unavailable' : formatCurrency(financialSummary.standingValueLessCosts)}
                   </div>
                   <span className="analytics-net-summary-badge px-2 py-0.5 bg-green-500 text-white rounded-full text-xs font-semibold">
-                    {estimateAvailable
+                    {financialSummary?.standingValueAvailable && financialSummary.totalRecordedCostsAvailable
                       ? 'Estimate only'
-                      : estimateLoading ? 'Calculating estimate' : 'Estimate unavailable'}
+                      : financialLoading ? 'Calculating estimate' : 'Estimate unavailable'}
                   </span>
                 </div>
               </div>
