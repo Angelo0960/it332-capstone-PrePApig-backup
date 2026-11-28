@@ -39,6 +39,7 @@ import { getUserCacheKey, readCache, writeCache } from '../utils/cache.js';
 import { buildBatchDisplayNames } from '../utils/batchNames.js';
 import { shouldResetFeedForecastAi } from '../utils/feedForecastAiState.js';
 import { calculateTotalRecordedCosts } from '../utils/financialSummary.js';
+import { getAiErrorMessage } from '../utils/aiErrorMessages.js';
 
 // ────────────────────────────────────────────────────────────────
 
@@ -61,17 +62,6 @@ const getEstimatedBatchTotalWeightKg = (batch, weightTotals) => {
 };
 
 const getAnalysisText = (value) => (typeof value === 'string' ? value.trim() : '');
-const getAiErrorMessage = (category, fallback) => ({
-  quota_rpm: 'AI provider rate limit reached. Wait briefly before retrying.',
-  quota_daily: 'AI provider daily quota is exhausted. Retry after the quota resets.',
-  quota_unknown: 'AI provider quota is exhausted or unavailable. No automatic retry was made.',
-  permission: 'AI provider permission denied. Check the configured project and model access.',
-  authentication: 'AI provider authentication failed. Check the backend key configuration.',
-  network: 'AI provider could not be reached. Check the backend network connection.',
-  budget_unavailable: 'AI usage controls are unavailable, so no new provider request was sent.',
-  request_in_progress: 'The same analysis is already being generated. Try again shortly.',
-  not_configured: 'AI analysis is not configured on the backend.',
-}[category] || fallback || 'AI analysis is temporarily unavailable.');
 const hashAnalysisInputs = (inputs) => {
   const serialized = JSON.stringify(inputs);
   let hash = 0xcbf29ce484222325n;
@@ -98,6 +88,7 @@ export default function AnalyticsReportsScreen() {
   const [feedRecords, setFeedRecords] = useState([]);
   const [vaccinationRecords, setVaccinationRecords] = useState([]);
   const [expenses, setExpenses] = useState([]);
+  const [costRecordsScope, setCostRecordsScope] = useState(null);
   const [financial, setFinancial] = useState(null);
   const [financialError, setFinancialError] = useState(null);
   const [feedStock, setFeedStock] = useState([]);
@@ -187,6 +178,12 @@ export default function AnalyticsReportsScreen() {
       const json = await response.json();
       if (!json.success) throw new Error(json.message || 'Failed to load analytics');
       const data = json.data || {};
+      if ([data.feedRecords, data.vaccinationRecords, data.expenses].every(Array.isArray)) {
+        setFeedRecords(data.feedRecords);
+        setVaccinationRecords(data.vaccinationRecords);
+        setExpenses(data.expenses);
+        setCostRecordsScope(dateRange);
+      }
       const [batchesResponse, salesResponse, soldResponse] = await Promise.all([
         fetch(`${API_BASE}/pigs/all?all=true`, { headers: getAuthHeaders(), signal, cache: 'no-store' }),
         fetch(`${API_BASE}/sales`, { headers: getAuthHeaders(), signal, cache: 'no-store' }),
@@ -616,7 +613,8 @@ export default function AnalyticsReportsScreen() {
     expenses: filteredExpenses,
     feedCost: totalFeedCost,
     vaccineCost: totalVaccineCost,
-    recordsReady: !loading && !error,
+    recordsScope: costRecordsScope,
+    currentScope: dateRange,
   });
   const selectedBatches = selectedBatch === 'All Batches'
     ? batches.filter((b) => b.status?.toLowerCase() === 'active')
@@ -637,7 +635,7 @@ export default function AnalyticsReportsScreen() {
     return price > 0 ? sum + getEstimatedBatchTotalWeightKg(batch, batchTotalWeights) * price : sum;
   }, 0);
   const estimateAvailable = !loading && !error && !batchWeightLoading && !batchWeightError && selectedBatches.length > 0 && selectedBatches.every((batch) => getEstimatedBatchTotalWeightKg(batch, batchTotalWeights) > 0 && (selectedPrice > 0 || Number(batch.sale_price_per_kg) > 0 || referencePrice > 0));
-  const estimateLoading = loading || batchWeightLoading || !pigPriceBasisLoaded;
+  const estimateLoading = selectedBatches.length > 0 && (loading || batchWeightLoading || !pigPriceBasisLoaded);
   const hasRecordedSalePrice = selectedBatches.some((batch) => Number(batch.sale_price_per_kg) > 0);
   const usesSelectedPrice = selectedPrice > 0 && selectedBatches.length > 0;
   const usesProvincialEstimate = !usesSelectedPrice && !hasRecordedSalePrice && referencePrice > 0 && selectedBatches.length > 0;
@@ -1623,7 +1621,7 @@ export default function AnalyticsReportsScreen() {
                   <span className="analytics-net-summary-badge px-2 py-0.5 bg-green-500 text-white rounded-full text-xs font-semibold">
                     {estimateAvailable
                       ? 'Estimate only'
-                      : 'Estimate unavailable'}
+                      : estimateLoading ? 'Calculating estimate' : 'Estimate unavailable'}
                   </span>
                 </div>
               </div>

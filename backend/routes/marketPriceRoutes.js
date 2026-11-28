@@ -11,7 +11,7 @@ import {
 import { authMiddleware } from '../middlewares/authMiddleware.js';
 import { getGeminiModel } from '../services/geminiModel.js';
 import { isOpenAiBaseUrlConfigured } from '../services/openAiEndpoint.js';
-import { runCachedAiAnalysis } from '../services/aiGovernanceService.js';
+import { runCachedAiAnalysis, getAiErrorHttpStatus } from '../services/aiGovernanceService.js';
 
 import { rateLimit } from '../middlewares/rateLimit.js';
 
@@ -197,7 +197,10 @@ marketPriceRouter.post('/pigs/ai-analysis', authMiddleware, rateLimit({ limit: 5
     const isQuotaError = /quota|rate.?limit|resource.?exhausted|billing|insufficient\s+credits?|credit balance|payment required/i.test(rawMessage);
     const isMissingKey = rawMessage.includes('API key is not configured') || rawMessage.includes('No AI provider is configured');
     const category = error.category || (isMissingKey ? 'not_configured' : isQuotaError ? 'quota_unknown' : 'provider_error');
-    const status = ({ quota_rpm: 429, quota_daily: 429, quota_unknown: 429, authentication: 401, permission: 403, budget_unavailable: 503, not_configured: 503 })[category] || (error.providerStatus >= 400 && error.providerStatus < 500 ? error.providerStatus : 502);
+    const status = getAiErrorHttpStatus(
+      category,
+      error.providerStatus >= 400 && error.providerStatus < 500 ? error.providerStatus : 502,
+    );
     const message = isMissingKey
       ? rawMessage
       : error.category ? error.message

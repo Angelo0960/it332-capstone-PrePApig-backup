@@ -7,12 +7,15 @@ const DEFAULT_RETRIES = 2;
 const MAX_RETRY_DELAY_MS = 30_000;
 
 const MODEL_BUDGETS = Object.freeze({
+  'gemini-3.8-flash': Object.freeze({ rpm: 5, daily: 20 }),
   'gemini-3.6-flash': Object.freeze({ rpm: 4, daily: 16 }),
   'gemini-3.5-flash-lite': Object.freeze({ rpm: 12, daily: 400 }),
 });
 const SAFE_MESSAGES = Object.freeze({
-  quota_rpm: 'Gemini is temporarily rate-limited. Please wait before trying again.',
-  quota_daily: 'The Gemini daily request budget is exhausted. Try again after the quota window resets.',
+  quota_rpm: 'Google reports that the Gemini request rate limit was reached. Wait before trying again.',
+  quota_daily: 'Google reports that the Gemini daily request limit was reached for this project.',
+  app_quota_rpm: 'PrepAPig reached its own Gemini per-minute safety limit. Wait briefly before trying again.',
+  app_quota_daily: 'PrepAPig reached its own Gemini daily safety limit for the rolling 24-hour window.',
   quota_unknown: 'AI provider quota is exhausted or unavailable. No automatic retry was made.',
   authentication: 'Gemini authentication failed. Check the backend API key configuration.',
   permission: 'The configured Gemini project or model does not have permission for this request.',
@@ -21,6 +24,20 @@ const SAFE_MESSAGES = Object.freeze({
   budget_unavailable: 'AI usage controls are temporarily unavailable; no Gemini request was sent.',
   request_in_progress: 'An identical AI analysis is already being generated. Try again shortly.',
 });
+
+const AI_ERROR_HTTP_STATUS = Object.freeze({
+  quota_rpm: 429,
+  quota_daily: 429,
+  app_quota_rpm: 429,
+  app_quota_daily: 429,
+  quota_unknown: 429,
+  authentication: 401,
+  permission: 403,
+  budget_unavailable: 503,
+  not_configured: 503,
+});
+
+export const getAiErrorHttpStatus = (category, fallback = 502) => AI_ERROR_HTTP_STATUS[category] ?? fallback;
 
 const canonicalize = (value) => {
   if (Array.isArray(value)) return value.map(canonicalize);
@@ -46,12 +63,28 @@ export class AiGovernanceError extends Error {
   }
 }
 
-export const getGeminiModelBudget = (model) => {
+export const getGeminiModelBudget = (model, environment = process.env) => {
   const normalized = String(model || '').trim().toLowerCase();
-  if (normalized.startsWith('gemini-3.6-flash')) return { ...MODEL_BUDGETS['gemini-3.6-flash'] };
-  if (normalized.startsWith('gemini-3.5-flash-lite')) return { ...MODEL_BUDGETS['gemini-3.5-flash-lite'] };
+  const configuredModel = Object.keys(MODEL_BUDGETS).find((name) => normalized.startsWith(name));
+  const modelBudget = MODEL_BUDGETS[configuredModel] || MODEL_BUDGETS['gemini-3.6-flash'];
   // Unknown models use the smallest configured budget; never guess a higher quota.
-  return { ...MODEL_BUDGETS['gemini-3.6-flash'] };
+  if (!configuredModel) return { ...modelBudget };
+
+  const envPrefix = {
+    'gemini-3.8-flash': 'GEMINI_38_FLASH',
+    'gemini-3.6-flash': 'GEMINI_36_FLASH',
+    'gemini-3.5-flash-lite': 'GEMINI_35_FLASH_LITE',
+  }[configuredModel];
+  const readLimit = (suffix, fallback) => {
+    const raw = String(environment?.[`${envPrefix}_${suffix}_LIMIT`] || '').trim();
+    if (!raw) return fallback;
+    const value = Number(raw);
+    return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+  };
+  return {
+    rpm: readLimit('RPM', modelBudget.rpm),
+    daily: readLimit('DAILY', modelBudget.daily),
+  };
 };
 
 const errorText = (payload) => {
@@ -303,9 +336,12 @@ export const createAiGovernanceService = ({
         throw new AiGovernanceError('budget_unavailable', { requestId });
       }
       if (!reservation?.allowed) {
-        const category = ['quota_rpm', 'quota_daily', 'quota_unknown', 'budget_unavailable'].includes(reservation?.category)
-          ? reservation.category
-          : 'budget_unavailable';
+        const category = {
+          quota_rpm: 'app_quota_rpm',
+          quota_daily: 'app_quota_daily',
+          quota_unknown: 'quota_unknown',
+          budget_unavailable: 'budget_unavailable',
+        }[reservation?.category] || 'budget_unavailable';
         safeLog(logger, 'warn', { event: 'gemini_request_blocked', feature, model, requestId, category, minuteCount: reservation?.minuteCount ?? null, dailyCount: reservation?.dailyCount ?? null });
         throw new AiGovernanceError(category, { requestId, retryAfterSeconds: reservation?.retryAfterSeconds });
       }

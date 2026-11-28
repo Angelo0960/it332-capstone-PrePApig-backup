@@ -3,6 +3,7 @@ import express from 'express';
 import { authMiddleware } from '../middlewares/authMiddleware.js';
 import { validateBody, validateBatchOwnership } from '../middlewares/validate.js';
 import { generateExpenseAnalysis } from '../services/expenseAiService.js';
+import { getAiErrorHttpStatus } from '../services/aiGovernanceService.js';
 
 const expensesRouter = express.Router();
 expensesRouter.use(authMiddleware);
@@ -28,7 +29,7 @@ expensesRouter.post('/ai-analysis', async (req, res) => {
     } catch (error) {
         const missingKey = String(error.message || '').includes('API key is not configured');
         const category = error.category || (missingKey ? 'not_configured' : 'provider_error');
-        const status = ({ quota_rpm: 429, quota_daily: 429, quota_unknown: 429, authentication: 401, permission: 403, budget_unavailable: 503, not_configured: 503 })[category] || 502;
+        const status = getAiErrorHttpStatus(category);
         console.error(JSON.stringify({
             event: 'expense_ai_analysis_failed',
             requestId: req.requestId || null,

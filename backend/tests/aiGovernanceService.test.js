@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AiGovernanceError, createAiGovernanceService, classifyGeminiFailure, getGeminiModelBudget } from '../services/aiGovernanceService.js';
+import { AiGovernanceError, createAiGovernanceService, classifyGeminiFailure, getGeminiModelBudget, getAiErrorHttpStatus } from '../services/aiGovernanceService.js';
 
 const makeStorage = () => {
   const cache = new Map();
@@ -36,10 +36,31 @@ const makeStorage = () => {
   };
 };
 
-test('uses conservative per-model budgets from the provider limits', () => {
+test('uses explicit app budgets for supported models and keeps unknown-model behavior conservative', () => {
+  assert.deepEqual(getGeminiModelBudget('gemini-3.8-flash'), { rpm: 5, daily: 20 });
   assert.deepEqual(getGeminiModelBudget('gemini-3.6-flash'), { rpm: 4, daily: 16 });
   assert.deepEqual(getGeminiModelBudget('gemini-3.5-flash-lite'), { rpm: 12, daily: 400 });
   assert.deepEqual(getGeminiModelBudget('unlisted-model'), { rpm: 4, daily: 16 });
+});
+
+test('allows the active project budget to override the observed default for Gemini 3.8 Flash', () => {
+  assert.deepEqual(getGeminiModelBudget('gemini-3.8-flash', {
+    GEMINI_38_FLASH_RPM_LIMIT: '3',
+    GEMINI_38_FLASH_DAILY_LIMIT: '12',
+  }), { rpm: 3, daily: 12 });
+  assert.deepEqual(getGeminiModelBudget('gemini-3.8-flash', {
+    GEMINI_38_FLASH_RPM_LIMIT: 'invalid',
+    GEMINI_38_FLASH_DAILY_LIMIT: '0',
+  }), { rpm: 5, daily: 20 });
+});
+
+test('maps both app safety caps and provider quotas to rate-limit HTTP status', () => {
+  assert.equal(getAiErrorHttpStatus('app_quota_daily'), 429);
+  assert.equal(getAiErrorHttpStatus('app_quota_rpm'), 429);
+  assert.equal(getAiErrorHttpStatus('quota_daily'), 429);
+  assert.equal(getAiErrorHttpStatus('quota_rpm'), 429);
+  assert.equal(getAiErrorHttpStatus('budget_unavailable'), 503);
+  assert.equal(getAiErrorHttpStatus('unknown_category'), 502);
 });
 
 test('classifies daily quota, temporary rate limit, permission, authentication, and network failures', () => {
@@ -154,17 +175,18 @@ test('shares the persistent lock across service instances for identical source d
   assert.equal(secondResult.analysis, 'shared result');
 });
 
-test('does not call Gemini after the daily app budget is exhausted', async () => {
+test('blocks at the explicit app daily budget without calling Gemini and labels it as an app cap', async () => {
   const storage = makeStorage();
   const now = 1_000_000;
-  const budget = getGeminiModelBudget('gemini-3.6-flash');
-  for (let i = 0; i < budget.daily; i += 1) storage.usage.push({ model: 'gemini-3.6-flash', at: now, status: 'success' });
+  const model = 'gemini-3.8-flash';
+  const budget = getGeminiModelBudget(model);
+  for (let i = 0; i < budget.daily; i += 1) storage.usage.push({ model, at: now, status: 'success' });
   const service = createAiGovernanceService({ storage, now: () => now, sleep: async () => {} });
   let fetches = 0;
   await assert.rejects(service.requestGemini({
-    model: 'gemini-3.6-flash', feature: 'feed', apiKey: 'test-key', body: {},
+    model, feature: 'profit_analysis', apiKey: 'test-key', body: {},
     fetchImpl: async () => { fetches += 1; throw new Error('must not call'); },
-  }), (error) => error.category === 'quota_daily');
+  }), (error) => error.category === 'app_quota_daily');
   assert.equal(fetches, 0);
 });
 

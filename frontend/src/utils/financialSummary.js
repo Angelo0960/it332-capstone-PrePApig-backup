@@ -1,7 +1,7 @@
 const roundCurrency = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
 
-export const calculateTotalRecordedCosts = ({ expenses, feedCost, vaccineCost, recordsReady }) => {
-  if (!recordsReady || !Array.isArray(expenses)) return null;
+export const calculateTotalRecordedCosts = ({ expenses, feedCost, vaccineCost, recordsScope, currentScope }) => {
+  if (!recordsScope || recordsScope !== currentScope || !Array.isArray(expenses)) return null;
   if (feedCost === null || feedCost === undefined || feedCost === ''
     || vaccineCost === null || vaccineCost === undefined || vaccineCost === '') return null;
   if (!Number.isFinite(Number(feedCost)) || !Number.isFinite(Number(vaccineCost))) return null;
