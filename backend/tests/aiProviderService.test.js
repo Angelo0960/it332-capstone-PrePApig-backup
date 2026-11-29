@@ -142,6 +142,64 @@ test('translates module JSON schema into strict OpenRouter structured output', a
   assert.deepEqual(requestBody.response_format.json_schema.schema.required, ['summary', 'items']);
 });
 
+test('downgrades unsupported strict schema routing to validated JSON mode without relaxing free-price limits', async () => {
+  const requests = [];
+  let validatedResponse;
+  const service = makeService();
+  const result = await service.request(requestArgs({
+    body: {
+      contents: [{ role: 'user', parts: [{ text: 'structured prompt' }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseJsonSchema: { type: 'object', properties: { analysis: { type: 'string' } }, required: ['analysis'] },
+      },
+    },
+    validateResponse: (value) => {
+      validatedResponse = value;
+      return typeof value?.analysis === 'string';
+    },
+    fetchImpl: async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      return requests.length === 1
+        ? new Response(JSON.stringify({ error: { message: 'No endpoints found that can handle the requested parameters', code: 404 } }), { status: 404 })
+        : okRouterResponse();
+    },
+  }));
+
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].response_format.type, 'json_schema');
+  assert.equal(requests[0].provider.require_parameters, true);
+  assert.deepEqual(requests[1].response_format, { type: 'json_object' });
+  assert.equal(Object.hasOwn(requests[1].provider, 'require_parameters'), false);
+  assert.deepEqual(requests[1].provider.max_price, { prompt: 0, completion: 0 });
+  assert.equal(requests[1].model, '@preset/prep-a-pig');
+  assert.deepEqual(validatedResponse, { analysis: 'verified' });
+  assert.equal(result.payload.candidates[0].content.parts[0].text, '{"analysis":"verified"}');
+});
+
+test('rejects fallback JSON that fails the feature response validator', async () => {
+  let calls = 0;
+  const service = makeService();
+  await assert.rejects(service.request(requestArgs({
+    body: {
+      contents: [{ role: 'user', parts: [{ text: 'structured prompt' }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseJsonSchema: { type: 'object', properties: { analysis: { type: 'string' } }, required: ['analysis'] },
+      },
+    },
+    validateResponse: (value) => typeof value?.analysis === 'string',
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: { message: 'No endpoints found that can handle the requested parameters', code: 404 } }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"analysis":42}' } }] }), { status: 200 });
+    },
+  })), (error) => error.category === 'schema_validation');
+  assert.equal(calls, 4);
+});
+
 test('retries malformed JSON within the bound and never changes providers', async () => {
   let calls = 0;
   let fallbackCalls = 0;

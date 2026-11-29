@@ -327,10 +327,27 @@ export const createAiProviderService = ({
             && !jsonObjectFallback
             && /response[_ -]?format|json[_ -]?schema|structured output/.test(upstreamText)
             && /unsupported|not supported|does not support|not available/.test(upstreamText);
-          if (schemaUnsupported) {
+          const noCompatibleSchemaEndpoint = responseFormat?.type === 'json_schema'
+            && !jsonObjectFallback
+            && status === 404
+            && /no endpoints found.*requested parameters|no endpoints.*handle.*parameters/.test(upstreamText);
+          if (schemaUnsupported || noCompatibleSchemaEndpoint) {
             jsonObjectFallback = true;
             requestBody.response_format = { type: 'json_object' };
-            safeLog(logger, 'warn', { event: 'ai_provider_schema_mode_downgraded', provider: 'openrouter', feature, model, requestId, providerStatus: status });
+            // `require_parameters` can cause OpenRouter to return 404 when no free
+            // endpoint supports strict JSON Schema. Keep the zero-price cap, but
+            // let the endpoint attempt JSON mode; the application still validates
+            // every parsed result against its feature schema before returning it.
+            delete requestBody.provider.require_parameters;
+            safeLog(logger, 'warn', {
+              event: 'ai_provider_schema_mode_downgraded',
+              provider: 'openrouter',
+              feature,
+              model,
+              requestId,
+              providerStatus: status,
+              reason: noCompatibleSchemaEndpoint ? 'no_compatible_json_schema_endpoint' : 'json_schema_unsupported',
+            });
             continue;
           }
           lastFailure = new AiProviderError(failure.category, {
