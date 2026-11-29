@@ -399,7 +399,7 @@ export default function BatchPigsScreen() {
       {/* Add Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center responsive-modal-overlay bg-black/50 backdrop-blur-sm p-4">
-          <div className="responsive-modal bg-white/30 backdrop-blur-xl border border-white/40 rounded-3xl shadow-2xl w-full max-w-sm max-h-[80vh] overflow-y-auto">
+          <div className="input-modal responsive-modal bg-white/30 backdrop-blur-xl border border-white/40 rounded-3xl shadow-2xl w-full max-w-sm md:max-w-md lg:max-w-lg max-h-[80vh] overflow-y-auto">
             <div className="flex items-center justify-between p-5 border-b border-white/30">
               <h2 className="text-lg font-bold text-gray-900">Add Pig</h2>
               <button
@@ -447,7 +447,7 @@ export default function BatchPigsScreen() {
               </div>
               <button
                 onClick={handleAddPig}
-                className="w-full bg-gradient-to-r from-green-500 to-green-600 text-white font-bold py-4 rounded-xl shadow-lg active:scale-95 transition-transform"
+                className="input-modal-submit w-full bg-gradient-to-r from-green-500 to-green-600 text-white font-bold py-4 rounded-xl shadow-lg active:scale-95 transition-transform"
               >
                 Add Pig
               </button>
@@ -459,7 +459,7 @@ export default function BatchPigsScreen() {
       {/* Edit Modal */}
       {showEditModal && editingPig && (
         <div className="fixed inset-0 z-50 flex items-center justify-center responsive-modal-overlay bg-black/50 backdrop-blur-sm p-4">
-          <div className="responsive-modal bg-white/30 backdrop-blur-xl border border-white/40 rounded-3xl shadow-2xl w-full max-w-sm max-h-[80vh] overflow-y-auto">
+          <div className="input-modal responsive-modal bg-white/30 backdrop-blur-xl border border-white/40 rounded-3xl shadow-2xl w-full max-w-sm md:max-w-md lg:max-w-lg max-h-[80vh] overflow-y-auto">
             <div className="flex items-center justify-between p-5 border-b border-white/30">
               <h2 className="text-lg font-bold text-gray-900">Edit Pig</h2>
               <button
@@ -495,7 +495,7 @@ export default function BatchPigsScreen() {
               <button
                 onClick={handleUpdatePig}
                 disabled={isUpdatingPig}
-                className="w-full bg-gradient-to-r from-blue-500 to-blue-600 text-white font-bold py-4 rounded-xl shadow-lg active:scale-95 transition-transform"
+                className="input-modal-submit w-full bg-gradient-to-r from-blue-500 to-blue-600 text-white font-bold py-4 rounded-xl shadow-lg active:scale-95 transition-transform"
               >
                 {isUpdatingPig ? 'Saving...' : 'Update'}
               </button>
@@ -560,7 +560,7 @@ export default function BatchPigsScreen() {
       {/* Sell Batch Modal */}
       {showSellModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center responsive-modal-overlay bg-black/50 backdrop-blur-sm p-4">
-          <div className="responsive-modal bg-white/30 backdrop-blur-xl border border-white/40 rounded-3xl shadow-2xl w-full max-w-sm max-h-[80vh] overflow-y-auto">
+          <div className="input-modal responsive-modal bg-white/30 backdrop-blur-xl border border-white/40 rounded-3xl shadow-2xl w-full max-w-sm md:max-w-md lg:max-w-lg max-h-[80vh] overflow-y-auto">
             <div className="flex items-center justify-between p-5 border-b border-white/30">
               <div>
                 <h2 className="text-lg font-bold text-gray-900">Sell {batchName}</h2>
@@ -585,7 +585,7 @@ export default function BatchPigsScreen() {
               <label className="block text-sm font-semibold text-gray-800">Notes (optional)
                 <textarea rows={2} value={saleForm.notes} onChange={(e) => setSaleForm({ ...saleForm, notes: e.target.value })} className="w-full mt-2 px-4 py-3 rounded-xl bg-white/40 border border-white/50 text-gray-900 focus:outline-none focus:ring-2 focus:ring-pink-500/50 resize-none" />
               </label>
-              <button onClick={handleSellBatch} disabled={isSelling} className="w-full bg-gradient-to-r from-pink-500 to-pink-600 text-white font-bold py-4 rounded-xl shadow-lg active:scale-95 transition-transform disabled:opacity-60">
+              <button onClick={handleSellBatch} disabled={isSelling} className="input-modal-submit w-full bg-gradient-to-r from-pink-500 to-pink-600 text-white font-bold py-4 rounded-xl shadow-lg active:scale-95 transition-transform disabled:opacity-60">
                 {isSelling ? 'Saving...' : 'Record Batch Sale'}
               </button>
             </div>

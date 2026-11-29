@@ -381,6 +381,7 @@ textarea {
   z-index: 60 !important;
 }
 
+.input-modal,
 .add-batch-modal {
   background: rgba(255, 255, 255, 0.58) !important;
   border: 1px solid rgba(255, 255, 255, 0.72) !important;
@@ -389,20 +390,103 @@ textarea {
   -webkit-backdrop-filter: blur(24px) saturate(135%) !important;
 }
 
+.input-modal > div:first-child,
 .add-batch-modal-header {
   border-bottom-color: rgba(255, 255, 255, 0.58) !important;
+  padding: 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
+.input-modal > div:first-child > button {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.42) !important;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 4px 4px 8px rgba(0, 0, 0, 0.15), -4px -4px 8px rgba(255, 255, 255, 0.7) !important;
+  transition: box-shadow 150ms ease, transform 150ms ease;
+}
+
+.input-modal > div:first-child > button:active {
+  transform: scale(0.96);
+}
+
+.input-modal > div:first-child > button:focus-visible {
+  outline: 2px solid rgb(22 163 74);
+  outline-offset: 2px;
+}
+
+.input-modal label,
 .add-batch-modal label {
   color: rgb(17 24 39) !important;
   font-weight: 600;
 }
 
+.input-modal input:not(:disabled),
+.input-modal select,
+.input-modal textarea,
 .add-batch-modal input,
 .add-batch-modal select {
+  min-height: 3rem;
   color: rgb(17 24 39) !important;
   background: rgba(255, 255, 255, 0.58) !important;
   border-color: rgba(255, 255, 255, 0.78) !important;
+}
+
+.input-modal input:not(:disabled):focus,
+.input-modal select:focus,
+.input-modal textarea:focus {
+  outline: none;
+  border-color: rgba(34, 197, 94, 0.7) !important;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.32) !important;
+}
+
+.input-modal input[aria-invalid='true'],
+.input-modal select[aria-invalid='true'],
+.input-modal textarea[aria-invalid='true'] {
+  border-color: rgb(239 68 68) !important;
+}
+
+.input-modal input[aria-invalid='true']:focus,
+.input-modal select[aria-invalid='true']:focus,
+.input-modal textarea[aria-invalid='true']:focus {
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.32) !important;
+}
+
+.input-modal input::placeholder,
+.input-modal textarea::placeholder {
+  color: rgb(75 85 99) !important;
+}
+
+.input-modal h2 {
+  color: rgb(3 7 18) !important;
+  font-size: 1.25rem !important;
+  font-weight: 700 !important;
+}
+
+.input-modal-submit {
+  min-height: 3rem;
+  border-radius: 0.75rem;
+  background: linear-gradient(to right, rgb(34 197 94), rgb(22 163 74)) !important;
+  color: #fff !important;
+  font-weight: 700;
+  padding: 1rem;
+  box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.12), 0 4px 6px -4px rgb(0 0 0 / 0.12);
+  transition: transform 150ms ease, filter 150ms ease;
+}
+
+.input-modal-submit:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+
+.input-modal-submit:disabled {
+  cursor: wait;
+  opacity: 0.7;
 }
 
 .add-batch-breed-select {
@@ -460,17 +544,15 @@ textarea {
   outline-offset: -2px;
 }
 
-.add-batch-modal input::placeholder {
-  color: rgb(75 85 99) !important;
-}
-
 @media (max-width: 640px) {
+  .input-modal,
   .add-batch-modal {
     width: 100% !important;
     max-height: calc(100dvh - 1rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)) !important;
     border-radius: 1.25rem !important;
   }
 
+  .input-modal > div:first-child,
   .add-batch-modal-header {
     position: sticky;
     top: 0;
@@ -481,11 +563,15 @@ textarea {
     -webkit-backdrop-filter: blur(18px) saturate(135%);
   }
 
+  .input-modal > div:last-child,
   .add-batch-modal-content {
     padding: 1rem !important;
-    gap: 0.875rem;
   }
 
+  .input-modal input:not(:disabled),
+  .input-modal select,
+  .input-modal textarea,
+  .input-modal-submit,
   .add-batch-modal-content input,
   .add-batch-modal-content button,
   .add-batch-modal-content select {
