@@ -1,6 +1,6 @@
 import express from 'express';
 import { CALACA_FACEBOOK_PRICE_POINT, fetchBatangasPigPrice } from '../services/pigPriceScraper.js';
-import { generatePigPriceAnalysis } from '../services/openaiPigPriceService.js';
+import { generatePigPriceAnalysis } from '../services/pigPriceAiService.js';
 import { searchPigPricesWeb } from '../services/webPigPriceSearchService.js';
 import { forecastPigMarketPrices } from '../services/pigMarketForecastService.js';
 import {
@@ -9,8 +9,7 @@ import {
   refreshPigMarketPrices,
 } from '../services/pigMarketPriceHistoryService.js';
 import { authMiddleware } from '../middlewares/authMiddleware.js';
-import { getGeminiModel } from '../services/geminiModel.js';
-import { isOpenAiBaseUrlConfigured } from '../services/openAiEndpoint.js';
+import { getAiProviderConfig, getAiProviderCacheModel } from '../services/aiProviderService.js';
 import { runCachedAiAnalysis, getAiErrorHttpStatus } from '../services/aiGovernanceService.js';
 
 import { rateLimit } from '../middlewares/rateLimit.js';
@@ -107,21 +106,18 @@ marketPriceRouter.post('/pigs/ai-analysis', authMiddleware, rateLimit({ limit: 5
     if (process.env.SERPER_API_KEY || (process.env.GOOGLE_SEARCH_API_KEY && process.env.GOOGLE_SEARCH_ENGINE_ID)) {
       webSearchResult = await searchPigPricesWeb({ locations });
     }
-    const configuredGeminiModel = getGeminiModel();
-    const configuredModel = isOpenAiBaseUrlConfigured()
-      ? process.env.OPENAI_MODEL || 'gpt-4.1-mini'
-      : process.env.GEMINI_API_KEY
-        ? configuredGeminiModel
-        : process.env.OPENROUTER_MODEL || process.env.OPENAI_MODEL || 'openrouter/free';
+    const providerConfig = getAiProviderConfig();
+    const cacheModel = getAiProviderCacheModel();
+    const configuredModel = providerConfig.provider === 'openrouter' ? providerConfig.openRouterModel : cacheModel;
     console.log(JSON.stringify({
       event: 'pig_price_ai_started',
       requestId: req.requestId,
       userId: req.user?.id,
       locations,
-      provider: isOpenAiBaseUrlConfigured() ? 'openai' : process.env.GEMINI_API_KEY ? 'gemini' : process.env.OPENROUTER_API_KEY ? 'openrouter' : process.env.OPENAI_API_KEY ? 'openai' : 'none',
+      provider: providerConfig.provider,
       model: configuredModel,
       externalSearchAvailable: Boolean(webSearchResult),
-      webSearchRequested: !webSearchResult && !configuredModel.endsWith('/free') && !configuredModel.endsWith(':free'),
+      webSearchRequested: !webSearchResult && providerConfig.provider === 'openrouter',
     }));
 
     let result;
@@ -137,13 +133,13 @@ marketPriceRouter.post('/pigs/ai-analysis', authMiddleware, rateLimit({ limit: 5
           ...(priceData.provinceBenchmarks || []),
           ...(webSearchResult?.pricePoints || []).filter((point) => point.location !== CALACA_FACEBOOK_PRICE_POINT.location),
         ];
-      const selectedProvider = isOpenAiBaseUrlConfigured() ? 'openai' : process.env.GEMINI_API_KEY ? 'gemini' : process.env.OPENROUTER_API_KEY ? 'openrouter' : 'openai';
+
       result = await runCachedAiAnalysis({
         ownerId: req.user.id,
         feature: 'pig_price_analysis',
-        model: `${selectedProvider}:${configuredModel}`,
+        model: cacheModel,
         cacheScope: [...locations].sort((a, b) => a.localeCompare(b)).join('|'),
-        promptVersion: 'pig-price-analysis-v2',
+        promptVersion: 'pig-price-analysis-v3-central-ai-provider',
         sourceData: { locations, webSearchAvailable: Boolean(webSearchResult), provincialReference, localPricePoints },
         generate: () => generatePigPriceAnalysis({ locations, webSearchAvailable: Boolean(webSearchResult), provincialReference, localPricePoints }),
       });
@@ -190,22 +186,19 @@ marketPriceRouter.post('/pigs/ai-analysis', authMiddleware, rateLimit({ limit: 5
       event: 'pig_price_ai_failed',
       requestId: req.requestId,
       category: error.category || 'provider_error',
-      provider: error.provider || (isOpenAiBaseUrlConfigured() ? 'openai' : process.env.GEMINI_API_KEY ? 'gemini' : process.env.OPENROUTER_API_KEY ? 'openrouter' : process.env.OPENAI_API_KEY ? 'openai' : 'none'),
-      model: error.model || (isOpenAiBaseUrlConfigured() ? process.env.OPENAI_MODEL || 'gpt-4.1-mini' : process.env.GEMINI_API_KEY ? getGeminiModel() : process.env.OPENROUTER_MODEL || process.env.OPENAI_MODEL || 'openrouter/free'),
+      provider: error.provider || getAiProviderConfig().provider,
+      model: error.model || getAiProviderCacheModel(),
       providerStatus: error.providerStatus || null,
     }));
-    const isQuotaError = /quota|rate.?limit|resource.?exhausted|billing|insufficient\s+credits?|credit balance|payment required/i.test(rawMessage);
-    const isMissingKey = rawMessage.includes('API key is not configured') || rawMessage.includes('No AI provider is configured');
+    const isQuotaError = ['quota_rpm', 'quota_daily', 'quota_unknown', 'app_quota_rpm', 'app_quota_daily'].includes(error.category);
+    const isMissingKey = error.category === 'not_configured' || rawMessage.includes('API key is not configured') || rawMessage.includes('No AI provider is configured');
     const category = error.category || (isMissingKey ? 'not_configured' : isQuotaError ? 'quota_unknown' : 'provider_error');
-    const status = getAiErrorHttpStatus(
-      category,
-      error.providerStatus >= 400 && error.providerStatus < 500 ? error.providerStatus : 502,
-    );
+    const status = getAiErrorHttpStatus(category, 502);
     const message = isMissingKey
-      ? rawMessage
+      ? 'AI price analysis is not configured on the backend.'
       : error.category ? error.message
       : isQuotaError
-        ? 'AI provider credits or quota are unavailable. Local reference prices remain available. Configure a funded Gemini, OpenRouter, or OpenAI provider, then retry.'
+        ? 'AI provider credits or quota are unavailable. Local reference prices remain available. Configure a funded Gemini or OpenRouter provider, then retry.'
         : 'AI price analysis is temporarily unavailable. The local reference prices remain available.';
     res.status(status).json({
       success: false,

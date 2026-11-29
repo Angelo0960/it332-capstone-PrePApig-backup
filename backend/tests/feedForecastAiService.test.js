@@ -3,18 +3,11 @@ import test from 'node:test';
 
 const jwtHeader = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
 const jwtPayload = Buffer.from(JSON.stringify({ role: 'service_role' })).toString('base64url');
-const testSupabaseKey = `${jwtHeader}.${jwtPayload}.test-signature`;
-process.env.JWT_SECRET = 'feed-provider-order-test-secret-not-a-credential';
-process.env.SUPABASE_URL = 'https://example.supabase.co';
-process.env.SUPABASE_SERVICE_ROLE_KEY = testSupabaseKey;
-process.env.SUPABASE_ANON_KEY = testSupabaseKey;
-process.env.OPENAI_BASE_URL = 'https://provider.example/v1';
-process.env.OPENAI_API_KEY = 'synthetic-openai-key';
-process.env.OPENAI_MODEL = 'synthetic-openai-model';
-process.env.OPENROUTER_API_KEY = 'synthetic-openrouter-key';
-process.env.OPENROUTER_MODEL = 'synthetic-openrouter-model';
-process.env.GEMINI_API_KEY = 'synthetic-gemini-key';
-process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+const syntheticServiceKey = `${jwtHeader}.${jwtPayload}.test-signature`;
+process.env.JWT_SECRET ||= 'feed-provider-order-test-secret-not-a-credential';
+process.env.SUPABASE_URL ||= 'https://example.supabase.co';
+process.env.SUPABASE_SERVICE_ROLE_KEY ||= syntheticServiceKey;
+process.env.SUPABASE_ANON_KEY ||= syntheticServiceKey;
 
 const { generateFeedForecastAnalysis } = await import('../services/feedForecastAiService.js');
 
@@ -27,26 +20,38 @@ const structured = {
   limitations: ['This is a planning estimate.'],
 };
 
-test('tries Gemini before OpenAI even when OPENAI_BASE_URL is set', async () => {
-  const providerAttempts = [];
-  const fallbackFetchRequests = [];
+test('uses the centralized OpenRouter result for feed forecast interpretation without altering calculated inputs', async () => {
+  const calls = [];
+  let responseValidator;
   const result = await generateFeedForecastAnalysis({
     forecast,
-    requestProviderImpl: async ({ provider, model }) => {
-      providerAttempts.push(provider);
-      return { structured, provider, model };
-    },
-    fetchImpl: async (url) => {
-      fallbackFetchRequests.push(String(url));
-      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(structured) } }] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
+    requestProviderImpl: async ({ prompt, validateResponse }) => {
+      calls.push(prompt);
+      responseValidator = validateResponse;
+      return { structured, provider: 'openrouter', model: '@preset/prep-a-pig', latencyMs: 123 };
     },
   });
 
-  assert.deepEqual(providerAttempts, ['gemini']);
-  assert.deepEqual(fallbackFetchRequests, []);
-  assert.equal(result.provider, 'gemini');
-  assert.equal(result.model, 'gemini-3.8-flash');
+  assert.equal(calls.length, 1);
+  assert.equal(responseValidator(structured), true);
+  assert.equal(responseValidator({ ...structured, suggestion: 'Buy 10 bags.' }), false);
+  assert.match(calls[0], /backend figures are authoritative/i);
+  assert.match(calls[0], /Do not calculate, change, round, or restate any numerical figure/);
+  assert.equal(result.provider, 'openrouter');
+  assert.equal(result.model, '@preset/prep-a-pig');
+  assert.equal(result.latencyMs, 123);
+  assert.equal(result.analysis, structured.analysis);
+  assert.equal(result.suggestion, structured.suggestion);
+  assert.deepEqual(result.stockContext.rationForecasts, []);
+});
+
+test('rejects numeric narrative text instead of displaying it as an interpretation', async () => {
+  await assert.rejects(generateFeedForecastAnalysis({
+    forecast,
+    requestProviderImpl: async () => ({
+      structured: { ...structured, suggestion: 'Buy 10 bags.' },
+      provider: 'openrouter',
+      model: '@preset/prep-a-pig',
+    }),
+  }), (error) => error.category === 'provider_error');
 });

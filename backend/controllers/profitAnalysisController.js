@@ -214,7 +214,7 @@ export const generateAiProfitAnalysis = async (req, res) => {
     let aiAnalysisError = null;
     let aiAnalysisErrorCategory = null;
     try {
-      currentStage = 'generate_gemini_interpretation';
+      currentStage = 'generate_ai_interpretation';
       aiAnalysis = await generateProfitAnalysis({
         context,
         ownerId: req.user.id,

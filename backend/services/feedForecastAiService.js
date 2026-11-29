@@ -1,8 +1,9 @@
 import 'dotenv/config';
 import { FEED_RATION_STAGE_MAP } from './feedForecastService.js';
 import { getGeminiModel } from './geminiModel.js';
-import { requestOpenAiJson } from './openAiEndpoint.js';
-import { AiGovernanceError, requestGeminiApi, runCachedAiAnalysis } from './aiGovernanceService.js';
+import { requestAiProvider, getAiProviderCacheModel } from './aiProviderService.js';
+import { AiProviderError } from './aiProviderService.js';
+import { runCachedAiAnalysis } from './aiGovernanceService.js';
 
 const extractText = (payload) => payload?.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('').trim() || '';
 
@@ -63,69 +64,39 @@ const buildStockContext = (feedStocks = null, forecastRows = [], rationForecasts
   };
 };
 
-const extractChatText = (payload) => {
-  const content = payload?.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content.trim();
-  if (Array.isArray(content)) return content.map((part) => part?.text || '').join('').trim();
-  return '';
-};
-
-const requestProvider = async ({ provider, model, apiKey, prompt, fetchImpl }) => {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
-  let payload;
-  try {
-    if (provider === 'gemini') {
-      const result = await requestGeminiApi({
-        model,
-        feature: 'feed_forecast',
-        apiKey,
-        fetchImpl,
-        signal: controller.signal,
-        timeoutMs: 25000,
-        body: { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json' } },
-      });
-      payload = result.payload;
-    } else {
-      const isOpenRouter = provider === 'openrouter';
-      const options = {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-          ...(isOpenRouter ? { 'HTTP-Referer': 'https://prepapig.onrender.com', 'X-Title': 'PrepAPig Feed Forecast' } : {}),
-        },
-        body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], response_format: { type: 'json_object' }, temperature: 0.2, stream: false }),
-        signal: controller.signal,
-      };
-      if (isOpenRouter) {
-        const response = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', options);
-        payload = await response.json();
-        if (!response.ok) throw new Error(`${provider} returned HTTP ${response.status}: ${payload?.error?.message || 'provider request failed'}`);
-      } else {
-        ({ payload } = await requestOpenAiJson({ endpoint: 'chatCompletions', fetchImpl, options }));
-      }
-    }
-  } finally {
-    clearTimeout(timeout);
-  }
-  const text = provider === 'gemini' ? extractText(payload) : extractChatText(payload);
-  if (!text) throw new Error(`${provider} returned an empty feed forecast analysis`);
+const requestProvider = async ({ prompt, fetchImpl = fetch, validateResponse }) => {
+  const result = await requestAiProvider({
+    feature: 'feed_forecast',
+    model: getGeminiModel(),
+    fetchImpl,
+    validateResponse,
+    body: {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: 'application/json' },
+    },
+  });
+  const text = extractText(result.payload);
   const structured = parseJson(text);
-  if (!structured) throw new Error(`${provider} did not return structured feed forecast analysis`);
-  return { structured, provider, model };
+  if (!structured || typeof structured !== 'object') {
+    throw new AiProviderError('provider_error', { provider: result.provider, model: result.model });
+  }
+  return { structured, provider: result.provider, model: result.model, latencyMs: result.latencyMs ?? null };
 };
-
-const getConfiguredProviders = () => [
-  { provider: 'gemini', apiKey: process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GEMINI_KEY, model: getGeminiModel() },
-  { provider: 'openrouter', apiKey: process.env.OPENROUTER_API_KEY, model: process.env.OPENROUTER_MODEL || 'openrouter/free' },
-  { provider: 'openai', apiKey: process.env.OPENAI_API_KEY, model: process.env.OPENAI_MODEL || 'gpt-4.1-mini' },
-].filter((item) => String(item.apiKey || '').trim());
 
 const narrativeContainsNumericFigure = (structured = {}) => {
   const fields = [structured.analysis, structured.suggestion, ...(Array.isArray(structured.actions) ? structured.actions : []), ...(Array.isArray(structured.limitations) ? structured.limitations : [])].filter((value) => value != null);
   return fields.some((value) => typeof value !== 'string' || /[0-9₀-₉]|[₱$€£]/u.test(value));
 };
+
+const validateFeedAnalysis = (structured) => structured
+  && typeof structured.analysis === 'string'
+  && typeof structured.suggestion === 'string'
+  && ['low', 'medium', 'high', 'unknown'].includes(String(structured.riskLevel || '').toLowerCase())
+  && Array.isArray(structured.actions)
+  && structured.actions.every((item) => typeof item === 'string')
+  && Array.isArray(structured.limitations)
+  && structured.limitations.every((item) => typeof item === 'string')
+  && !narrativeContainsNumericFigure(structured);
 
 const validateForecastCalculations = (forecast) => {
   const metrics = forecast?.calculatedMetrics;
@@ -162,6 +133,7 @@ const validateForecastCalculations = (forecast) => {
   });
 };
 
+
 const generateFeedForecastAnalysisUncached = async ({ forecast, feedStocks = null, stockContext = null, fetchImpl = fetch, requestProviderImpl = requestProvider }) => {
   validateForecastCalculations(forecast);
   const deterministicStockContext = stockContext || buildStockContext(feedStocks, forecast.forecast || [], forecast.rationForecasts || []);
@@ -184,55 +156,37 @@ const generateFeedForecastAnalysisUncached = async ({ forecast, feedStocks = nul
     `Authoritative forecast and calculation data: ${JSON.stringify({ dataType: forecast.dataType, reconciliationStatus: forecast.reconciliationStatus, historicalSummary: forecast.historicalSummary, history: forecast.history, forecast: forecast.forecast, rationForecasts: forecast.rationForecasts, calculatedMetrics: forecast.calculatedMetrics, evaluation: forecast.evaluation, provenance: forecast.provenance, stockContext: deterministicStockContext })}`,
   ].join('\n');
 
-  const providers = getConfiguredProviders();
-  if (!providers.length) {
-    if (String(process.env.OPENAI_BASE_URL || '').trim()) throw new Error('OPENAI_BASE_URL is set; OPENAI_API_KEY is required to use the configured OpenAI endpoint.');
-    throw new Error('No AI provider is configured. Set GEMINI_API_KEY, OPENROUTER_API_KEY, or OPENAI_API_KEY in the backend environment.');
+  const { structured, provider, model, latencyMs } = await requestProviderImpl({ prompt, fetchImpl, validateResponse: validateFeedAnalysis });
+  if (!validateFeedAnalysis(structured)) {
+    throw new AiProviderError('provider_error', { provider, model });
   }
-
-  let lastGovernanceError = null;
-  for (const entry of providers) {
-    try {
-      const { structured, provider, model } = await requestProviderImpl({ ...entry, apiKey: String(entry.apiKey).trim(), prompt, fetchImpl });
-      if (narrativeContainsNumericFigure(structured)) {
-        console.warn(`Feed forecast provider ${entry.provider} returned numeric narrative content; trying next configured provider.`);
-        continue;
-      }
-      return {
-        success: true,
-        provider,
-        model,
-        analysis: structured.analysis || '',
-        suggestion: structured.suggestion || '',
-        riskLevel: ['low', 'medium', 'high', 'unknown'].includes(String(structured.riskLevel || '').toLowerCase()) ? String(structured.riskLevel).toLowerCase() : 'unknown',
-        actions: Array.isArray(structured.actions) ? structured.actions : [],
-        limitations: Array.isArray(structured.limitations) ? structured.limitations : [],
-        stockContext: deterministicStockContext,
-        generatedAt: new Date().toISOString(),
-      };
-    } catch (error) {
-      if (error instanceof AiGovernanceError) lastGovernanceError = error;
-      console.warn(`Feed forecast provider ${entry.provider} failed; trying next configured provider.`);
-    }
-  }
-  if (lastGovernanceError) throw lastGovernanceError;
-  throw new AiGovernanceError('provider_error');
+  return {
+    success: true,
+    provider,
+    model,
+    latencyMs: latencyMs ?? null,
+    analysis: structured.analysis,
+    suggestion: structured.suggestion,
+    riskLevel: String(structured.riskLevel).toLowerCase(),
+    actions: structured.actions.slice(0, 5),
+    limitations: structured.limitations.slice(0, 6),
+    stockContext: deterministicStockContext,
+    generatedAt: new Date().toISOString(),
+  };
 };
 
 export const generateFeedForecastAnalysis = async ({ ownerId, cacheScope, forecast, feedStocks = null, stockContext = null, fetchImpl = fetch, requestProviderImpl = requestProvider }) => {
   if (!ownerId) return generateFeedForecastAnalysisUncached({ forecast, feedStocks, stockContext, fetchImpl, requestProviderImpl });
   const scope = cacheScope ?? [forecast?.source || 'recorded', forecast?.batchId || 'all', forecast?.horizonDays || '', forecast?.horizonWeeks || ''].join(':');
-  const providers = getConfiguredProviders();
-  const cacheModel = providers.map((item) => `${item.provider}:${item.model}`).join('>') || 'no-configured-provider';
   return runCachedAiAnalysis({
     ownerId,
     feature: 'feed_forecast',
-    model: cacheModel,
+    model: getAiProviderCacheModel(),
     cacheScope: scope,
-    promptVersion: 'feed-forecast-v3-gemini-first',
+    promptVersion: 'feed-forecast-v4-openrouter-primary',
     sourceData: { forecast, feedStocks, stockContext },
     generate: () => generateFeedForecastAnalysisUncached({ forecast, feedStocks, stockContext, fetchImpl, requestProviderImpl }),
   });
 };
 
-export { extractText, extractChatText, parseJson, buildStockContext };
+export { extractText, parseJson, buildStockContext };

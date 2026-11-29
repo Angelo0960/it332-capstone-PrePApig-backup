@@ -78,6 +78,28 @@ test('uses provider-neutral text for generic AI provider and quota failures', ()
   assert.equal(quotaError.message, 'AI provider quota is exhausted or unavailable. No automatic retry was made.');
 });
 
+test('retries schema-invalid Gemini output before accepting a valid structured response', async () => {
+  const storage = makeStorage();
+  const service = createAiGovernanceService({ storage, sleep: async () => {}, random: () => 0 });
+  let calls = 0;
+  const result = await service.requestGemini({
+    model: 'gemini-3.8-flash',
+    feature: 'structured-test',
+    apiKey: 'synthetic-key',
+    body: { contents: [{ role: 'user', parts: [{ text: 'test' }] }] },
+    maxRetries: 1,
+    validateResponse: (value) => value?.analysis === 'complete',
+    fetchImpl: async () => {
+      calls += 1;
+      const text = calls === 1 ? '{"analysis":"partial"}' : '{"analysis":"complete"}';
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }), { status: 200 });
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(result.payload.candidates[0].content.parts[0].text, '{"analysis":"complete"}');
+  assert.deepEqual(storage.usage.map((entry) => entry.status), ['failed', 'success']);
+});
+
 test('persists successful analysis for 24 hours and invalidates it when source input changes', async () => {
   const storage = makeStorage();
   let now = 1_000_000;

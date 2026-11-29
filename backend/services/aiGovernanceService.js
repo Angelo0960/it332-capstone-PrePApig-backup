@@ -12,8 +12,8 @@ const MODEL_BUDGETS = Object.freeze({
   'gemini-3.5-flash-lite': Object.freeze({ rpm: 12, daily: 400 }),
 });
 const SAFE_MESSAGES = Object.freeze({
-  quota_rpm: 'Google reports that the Gemini request rate limit was reached. Wait before trying again.',
-  quota_daily: 'Google reports that the Gemini daily request limit was reached for this project.',
+  quota_rpm: 'AI provider reports that the request rate limit was reached. Wait before trying again.',
+  quota_daily: 'AI provider reports that the daily request limit was reached for the configured project.',
   app_quota_rpm: 'PrepAPig reached its own Gemini per-minute safety limit. Wait briefly before trying again.',
   app_quota_daily: 'PrepAPig reached its own Gemini daily safety limit for the rolling 24-hour window.',
   quota_unknown: 'AI provider quota is exhausted or unavailable. No automatic retry was made.',
@@ -28,11 +28,13 @@ const SAFE_MESSAGES = Object.freeze({
 const AI_ERROR_HTTP_STATUS = Object.freeze({
   quota_rpm: 429,
   quota_daily: 429,
+  quota_unknown: 429,
   app_quota_rpm: 429,
   app_quota_daily: 429,
-  quota_unknown: 429,
   authentication: 401,
   permission: 403,
+  invalid_request: 502,
+  provider_not_found: 502,
   budget_unavailable: 503,
   not_configured: 503,
 });
@@ -323,8 +325,11 @@ export const createAiGovernanceService = ({
     }
   };
 
-  const requestGemini = async ({ model, feature, apiKey, body, fetchImpl = fetch, maxRetries = DEFAULT_RETRIES, timeoutMs = 30000, signal, storage: requestStorage }) => {
+  const requestGemini = async ({ model, feature, apiKey, body, fetchImpl = fetch, maxRetries = DEFAULT_RETRIES, timeoutMs = 30000, retryBaseDelayMs = 1000, signal, storage: requestStorage, validateResponse }) => {
     const store = requestStorage || await resolveStorage();
+    const baseRetryDelayMs = Number.isFinite(Number(retryBaseDelayMs)) && Number(retryBaseDelayMs) > 0
+      ? Math.min(MAX_RETRY_DELAY_MS, Number(retryBaseDelayMs))
+      : 1000;
     const budget = getGeminiModelBudget(model);
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       const requestId = randomUUID();
@@ -374,12 +379,32 @@ export const createAiGovernanceService = ({
             if (providerDelayMs > MAX_RETRY_DELAY_MS) {
               throw new AiGovernanceError('quota_rpm', { providerStatus: response.status, retryAfterSeconds: failure.retryAfterSeconds, requestId });
             }
-            const exponentialMs = Math.min(1000 * (2 ** attempt), MAX_RETRY_DELAY_MS);
+            const exponentialMs = Math.min(baseRetryDelayMs * (2 ** attempt), MAX_RETRY_DELAY_MS);
             const jitteredMs = Math.min(MAX_RETRY_DELAY_MS, Math.round(exponentialMs * (0.9 + random() * 0.2)));
             await sleep(Math.max(providerDelayMs, jitteredMs));
             continue;
           }
           throw new AiGovernanceError(failure.category, { providerStatus: response.status, retryAfterSeconds: failure.retryAfterSeconds, requestId });
+        }
+        if (typeof validateResponse === 'function') {
+          const text = payload?.candidates?.[0]?.content?.parts?.map((part) => part?.text || '').join('').trim() || '';
+          let structured = null;
+          try { structured = JSON.parse(text); } catch { /* Invalid JSON is a structured-response failure. */ }
+          let isValid = false;
+          try { isValid = Boolean(structured && validateResponse(structured)); } catch { isValid = false; }
+          if (!isValid) {
+            await store.finishGeminiRequest(reservation.usageId, {
+              status: 'failed', providerStatus: status, errorCategory: 'provider_error', durationMs: now() - startedAt,
+            }).catch(() => {});
+            safeLog(logger, 'warn', { event: 'gemini_response_invalid', feature, model, requestId, attempt: attempt + 1, providerStatus: status, category: 'provider_error', durationMs: now() - startedAt });
+            if (attempt < maxRetries) {
+              const exponentialMs = Math.min(baseRetryDelayMs * (2 ** attempt), MAX_RETRY_DELAY_MS);
+              const jitteredMs = Math.min(MAX_RETRY_DELAY_MS, Math.round(exponentialMs * (0.9 + random() * 0.2)));
+              await sleep(jitteredMs);
+              continue;
+            }
+            throw new AiGovernanceError('provider_error', { providerStatus: status, requestId });
+          }
         }
         await store.finishGeminiRequest(reservation.usageId, { status: 'success', providerStatus: status, errorCategory: null, durationMs: now() - startedAt }).catch(() => {});
         safeLog(logger, 'info', { event: 'gemini_request_succeeded', feature, model, requestId, attempt: attempt + 1, durationMs: now() - startedAt, promptTokens: payload?.usageMetadata?.promptTokenCount ?? null, outputTokens: payload?.usageMetadata?.candidatesTokenCount ?? null });
@@ -393,7 +418,7 @@ export const createAiGovernanceService = ({
         safeLog(logger, 'warn', { event: 'gemini_request_failed', feature, model, requestId, attempt: attempt + 1, providerStatus: status, category: failure.category, durationMs: now() - startedAt });
         const retryableTimeout = error?.name === 'AbortError' && !signal?.aborted;
         if (retryableTimeout && attempt < maxRetries) {
-          const exponentialMs = Math.min(1000 * (2 ** attempt), MAX_RETRY_DELAY_MS);
+          const exponentialMs = Math.min(baseRetryDelayMs * (2 ** attempt), MAX_RETRY_DELAY_MS);
           const jitteredMs = Math.min(MAX_RETRY_DELAY_MS, Math.round(exponentialMs * (0.9 + random() * 0.2)));
           await sleep(jitteredMs);
           continue;

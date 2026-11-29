@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { getGeminiModel } from './geminiModel.js';
-import { requestOpenAiJson, isOpenAiBaseUrlConfigured } from './openAiEndpoint.js';
-import { requestGeminiApi, runCachedAiAnalysis } from './aiGovernanceService.js';
+import { requestAiProvider, getAiProviderCacheModel } from './aiProviderService.js';
+import { runCachedAiAnalysis } from './aiGovernanceService.js';
 
 const getApiKey = () => process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GEMINI_KEY || '';
 const extractText = (payload) => payload?.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('').trim() || '';
@@ -13,12 +13,17 @@ const parseJson = (text) => {
   }
 };
 
-const generateExpenseAnalysisUncached = async ({ summary, fetchImpl = fetch, apiKey = getApiKey(), model = getGeminiModel() }) => {
-  const useOpenAi = isOpenAiBaseUrlConfigured();
-  const provider = useOpenAi ? 'OpenAI' : 'Gemini';
-  const configuredKey = String(useOpenAi ? process.env.OPENAI_API_KEY || '' : apiKey || '').trim();
-  const configuredModel = useOpenAi ? process.env.OPENAI_MODEL || 'gpt-4.1-mini' : model;
-  if (!configuredKey) throw new Error(`${provider} is selected but its API key is not configured.`);
+const validateExpenseAnalysis = (value) => value
+  && typeof value === 'object'
+  && typeof value.analysis === 'string'
+  && typeof value.suggestion === 'string'
+  && ['low', 'medium', 'high', 'unknown'].includes(String(value.riskLevel || '').toLowerCase())
+  && Array.isArray(value.actions)
+  && value.actions.every((item) => typeof item === 'string')
+  && Array.isArray(value.limitations)
+  && value.limitations.every((item) => typeof item === 'string');
+
+const generateExpenseAnalysisUncached = async ({ summary, fetchImpl = fetch, apiKey = getApiKey(), model = getGeminiModel(), requestProvider = requestAiProvider }) => {
   const prompt = [
     'Write for a pig farmer using simple everyday language. Use short sentences and explain any unavoidable expense or financial term immediately.',
     'Do not use technical model terms, statistical jargon, abbreviations, or unexplained phrases. Clearly say what the farmer should do next.',
@@ -30,67 +35,50 @@ const generateExpenseAnalysisUncached = async ({ summary, fetchImpl = fetch, api
     '{"analysis":"short evidence-based analysis","suggestion":"specific actionable suggestion","riskLevel":"low|medium|high|unknown","actions":["action"],"limitations":["limitation"]}',
     `Recorded expense summary: ${JSON.stringify(summary)}`,
   ].join('\n');
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30000);
-  let payload;
-  try {
-    if (useOpenAi) {
-      ({ payload } = await requestOpenAiJson({
-        endpoint: 'chatCompletions',
-        fetchImpl,
-        options: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${configuredKey}` },
-          body: JSON.stringify({ model: configuredModel, messages: [{ role: 'user', content: prompt }], response_format: { type: 'json_object' }, temperature: 0.2, stream: false }),
-          signal: controller.signal,
-        },
-      }));
-    } else {
-      const result = await requestGeminiApi({
-        model: configuredModel,
-        feature: 'expense_analysis',
-        apiKey: configuredKey,
-        fetchImpl,
-        signal: controller.signal,
-        timeoutMs: 30000,
-        body: { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json' } },
-      });
-      payload = result.payload;
-    }
-  } finally {
-    clearTimeout(timeout);
+  const result = await requestProvider({
+    feature: 'expense_analysis',
+    model,
+    apiKey,
+    fetchImpl,
+    validateResponse: validateExpenseAnalysis,
+    body: {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: 'application/json' },
+    },
+  });
+  const structured = parseJson(extractText(result.payload));
+  if (!validateExpenseAnalysis(structured)) {
+    const error = new Error('AI provider returned incomplete structured expense analysis.');
+    error.category = 'provider_error';
+    error.provider = result.provider;
+    error.model = result.model;
+    throw error;
   }
-  const openAiText = payload?.choices?.[0]?.message?.content;
-  const responseText = useOpenAi
-    ? typeof openAiText === 'string' ? openAiText.trim() : Array.isArray(openAiText) ? openAiText.map((part) => part?.text || '').join('').trim() : ''
-    : extractText(payload);
-  const structured = parseJson(responseText);
-  if (!structured) throw new Error(`${provider} did not return structured expense analysis`);
   return {
     success: true,
-    provider: useOpenAi ? 'openai' : 'gemini',
-    model: configuredModel,
-    analysis: structured.analysis || '',
-    suggestion: structured.suggestion || '',
-    riskLevel: structured.riskLevel || 'unknown',
-    actions: Array.isArray(structured.actions) ? structured.actions : [],
-    limitations: Array.isArray(structured.limitations) ? structured.limitations : [],
+    provider: result.provider,
+    model: result.model,
+    latencyMs: result.latencyMs ?? null,
+    analysis: structured.analysis,
+    suggestion: structured.suggestion,
+    riskLevel: String(structured.riskLevel).toLowerCase(),
+    actions: structured.actions.slice(0, 5),
+    limitations: structured.limitations.slice(0, 6),
     generatedAt: new Date().toISOString(),
   };
 };
 
-export const generateExpenseAnalysis = async ({ summary, ownerId, cacheScope, fetchImpl = fetch, apiKey = getApiKey(), model = getGeminiModel() }) => {
-  if (!ownerId) return generateExpenseAnalysisUncached({ summary, fetchImpl, apiKey, model });
-  const cacheModel = isOpenAiBaseUrlConfigured() ? `openai:${process.env.OPENAI_MODEL || 'gpt-4.1-mini'}` : model;
+export const generateExpenseAnalysis = async ({ summary, ownerId, cacheScope, fetchImpl = fetch, apiKey = getApiKey(), model = getGeminiModel(), requestProvider = requestAiProvider }) => {
+  if (!ownerId) return generateExpenseAnalysisUncached({ summary, fetchImpl, apiKey, model, requestProvider });
   return runCachedAiAnalysis({
     ownerId,
     feature: 'expense_analysis',
-    model: cacheModel,
+    model: getAiProviderCacheModel(),
     cacheScope: cacheScope ?? 'expense-summary',
-    promptVersion: 'expense-analysis-v1',
+    promptVersion: 'expense-analysis-v2-central-ai-provider',
     sourceData: summary,
-    generate: () => generateExpenseAnalysisUncached({ summary, fetchImpl, apiKey, model }),
+    generate: () => generateExpenseAnalysisUncached({ summary, fetchImpl, apiKey, model, requestProvider }),
   });
 };
 
-export { extractText, parseJson };
+export { extractText, parseJson, validateExpenseAnalysis };

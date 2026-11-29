@@ -1,6 +1,6 @@
 const AI_ERROR_MESSAGES = Object.freeze({
-  quota_rpm: 'Google reports that the Gemini request rate limit was reached. Wait before trying again.',
-  quota_daily: 'Google reports that the Gemini daily request limit was reached for this project.',
+  quota_rpm: 'AI provider reports that its request rate limit was reached. Wait before trying again.',
+  quota_daily: 'AI provider reports that its daily request limit was reached for the configured project.',
   app_quota_rpm: 'PrepAPig reached its own Gemini per-minute safety limit. Wait briefly before trying again.',
   app_quota_daily: 'PrepAPig reached its own Gemini daily safety limit for the rolling 24-hour window.',
   quota_unknown: 'AI provider quota is exhausted or unavailable. No automatic retry was made.',

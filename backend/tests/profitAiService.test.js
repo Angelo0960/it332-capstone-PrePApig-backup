@@ -44,7 +44,41 @@ test('profit analysis sends schema-constrained Gemini JSON and parses the requir
   assert.equal(request.timeoutMs, 30_000);
 });
 
-test('profit analysis uses Gemini even when an OpenAI endpoint override is configured', async () => {
+test('profit analysis uses the centralized OpenRouter provider and preserves deterministic context', async () => {
+  let request;
+  const result = await generateProfitAnalysis({
+    context: { recordedCostsPhp: 1000, estimatedStandingValuePhp: 1450, estimatedMarginPhp: 450 },
+    requestProvider: async (options) => {
+      request = options;
+      return {
+        payload: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({
+          analysis: 'The provided estimate is positive, but it is not a realized profit.',
+          suggestion: 'Verify costs and buyer offers.',
+          riskLevel: 'medium',
+          actions: ['Verify recorded costs.'],
+          limitations: ['No sale is recorded.'],
+        }) }] } }] },
+        provider: 'openrouter',
+        model: 'resolved/provider-model',
+        latencyMs: 57,
+      };
+    },
+  });
+
+  assert.equal(request.feature, 'profit_analysis');
+  assert.equal(request.validateResponse({
+    analysis: 'ok', suggestion: 'next', riskLevel: 'low', actions: [], limitations: [],
+  }), true);
+  assert.equal(request.validateResponse({ analysis: 'partial' }), false);
+  assert.deepEqual(request.body.generationConfig.responseJsonSchema, getProfitAnalysisGenerationConfig().responseJsonSchema);
+  assert.match(request.body.contents[0].parts[0].text, /Do not calculate or alter monetary totals/);
+  assert.match(request.body.contents[0].parts[0].text, /"estimatedMarginPhp":450/);
+  assert.equal(result.provider, 'openrouter');
+  assert.equal(result.model, 'resolved/provider-model');
+  assert.equal(result.latencyMs, 57);
+});
+
+test('legacy OpenAI endpoint settings do not bypass the selected Gemini provider', async () => {
   const previousEnvironment = {
     OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,

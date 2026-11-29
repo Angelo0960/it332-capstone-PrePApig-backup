@@ -2,55 +2,48 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { generatePigPriceAnalysis } from '../services/geminiPigPriceService.js';
 
-test('Gemini price analysis sends nearby locations and search grounding', async () => {
+const structured = {
+  pricePoints: [{ location: 'Lemery', pricePhpPerKg: 180, unit: 'PHP/kg liveweight', period: '2026-11-29', source: 'local source', sourceUrl: 'https://www.da.gov.ph/market-prices', status: 'found' }],
+  analytics: { descriptive: 'Local observations are available.', diagnostic: 'Coverage is limited.', prescriptive: 'Confirm the latest offer.' },
+  analysis: 'Local observations are available.',
+  suggestion: 'Confirm the latest offer.',
+  limitations: ['Local quotes may change.'],
+};
+
+test('legacy Gemini price import path routes through centralized provider service', async () => {
   let request;
   const result = await generatePigPriceAnalysis({
-    apiKey: 'test-key',
-    storage: {
-      async reserveGeminiRequest() { return { allowed: true, usageId: 1, minuteCount: 1, dailyCount: 1 }; },
-      async finishGeminiRequest() {},
-    },
     locations: ['Calaca', 'Lemery', 'Balayan', 'Tuy'],
     provincialReference: { pricePhpPerKg: 172.73, period: '2026-06' },
-    fetchImpl: async (_url, options) => {
-      request = { url: _url, options };
+    requestProvider: async (options) => {
+      request = options;
       return {
-        ok: true,
-        json: async () => ({
+        payload: {
+          modelVersion: 'gemini-3.8-flash',
           candidates: [{
-            content: { parts: [{ text: JSON.stringify({
-              pricePoints: [
-                { location: 'Lemery', pricePhpPerKg: 180, status: 'found' },
-                { location: 'Balayan', pricePhpPerKg: 178, status: 'found' },
-                { location: 'Nasugbu', pricePhpPerKg: null, status: 'unavailable' },
-              ],
-              analysis: 'Three locations were checked.',
-              suggestion: 'Use the comparable liveweight sources.',
-              limitations: ['Local quotes may change.'],
-            }) }] },
-            groundingMetadata: {
-              groundingChunks: [{ web: { title: 'Local source', uri: 'https://example.test/source' } }],
-            },
+            content: { parts: [{ text: JSON.stringify(structured) }] },
+            groundingMetadata: { groundingChunks: [{ web: { title: 'Local source', uri: 'https://www.da.gov.ph/source' } }] },
           }],
-        }),
+        },
+        provider: 'gemini',
+        model: 'gemini-3.8-flash',
       };
     },
   });
 
-  const body = JSON.parse(request.options.body);
   assert.equal(result.success, true);
+  assert.equal(result.provider, 'gemini');
+  assert.equal(result.model, 'gemini-3.8-flash');
   assert.equal(result.sources.length, 1);
-  assert.equal(result.pricePoints.length, 3);
-  assert.equal(result.suggestion, 'Use the comparable liveweight sources.');
-  assert.deepEqual(body.tools, [{ google_search: {} }]);
-  assert.equal(body.generationConfig.responseMimeType, 'application/json');
-  assert.match(body.contents[0].parts[0].text, /at least 3 different nearby locations/);
-  assert.match(body.contents[0].parts[0].text, /Lemery/);
+  assert.equal(result.suggestion, structured.suggestion);
+  assert.deepEqual(request.body.tools, [{ google_search: {} }]);
+  assert.equal(request.body.generationConfig.responseMimeType, 'application/json');
+  assert.match(request.body.contents[0].parts[0].text, /Calaca/);
 });
 
-test('Gemini analysis requires an API key', async () => {
+test('central provider reports missing configuration without exposing a key', async () => {
   await assert.rejects(
-    generatePigPriceAnalysis({ apiKey: '', locations: ['Calaca', 'Lemery', 'Balayan'] }),
-    /Gemini API key is not configured/
+    generatePigPriceAnalysis({ locations: ['Calaca', 'Lemery', 'Balayan'], apiKey: '' }),
+    (error) => error.category === 'not_configured' && !error.message.includes('key value'),
   );
 });

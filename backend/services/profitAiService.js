@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { getGeminiModel } from './geminiModel.js';
-import { requestGeminiApi, runCachedAiAnalysis } from './aiGovernanceService.js';
+import { requestAiProvider, getAiProviderCacheModel } from './aiProviderService.js';
+import { runCachedAiAnalysis } from './aiGovernanceService.js';
 
 const getApiKey = () => process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GEMINI_KEY || '';
 const extractText = (payload) => payload?.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('').trim() || '';
@@ -29,14 +30,20 @@ export const getProfitAnalysisGenerationConfig = () => ({
   maxOutputTokens: 65_536,
 });
 
-const generateProfitAnalysisUncached = async ({ context, fetchImpl = fetch, apiKey = getApiKey(), model = getGeminiModel(), requestGemini = requestGeminiApi }) => {
-  const provider = 'Gemini';
-  const configuredKey = String(apiKey || '').trim();
-  const configuredModel = model;
-  if (!configuredKey) {
-    const error = new Error(`${provider} is selected but its API key is not configured.`);
+const validateProfitAnalysis = (structured) => structured
+  && typeof structured.analysis === 'string'
+  && typeof structured.suggestion === 'string'
+  && ['low', 'medium', 'high', 'unknown'].includes(String(structured.riskLevel || '').toLowerCase())
+  && Array.isArray(structured.actions)
+  && structured.actions.every((item) => typeof item === 'string')
+  && Array.isArray(structured.limitations)
+  && structured.limitations.every((item) => typeof item === 'string');
+
+const generateProfitAnalysisUncached = async ({ context, fetchImpl = fetch, apiKey = getApiKey(), model = getGeminiModel(), requestProvider = requestAiProvider, requestGemini = null }) => {
+  if (requestGemini && !String(apiKey || '').trim()) {
+    const error = new Error('Gemini is selected but its API key is not configured.');
     error.category = 'not_configured';
-    error.model = configuredModel;
+    error.model = model;
     error.provider = 'gemini';
     error.providerCode = 'missing_api_key';
     throw error;
@@ -52,71 +59,62 @@ const generateProfitAnalysisUncached = async ({ context, fetchImpl = fetch, apiK
     '{"analysis":"evidence-based interpretation","suggestion":"specific practical next step","riskLevel":"low|medium|high|unknown","actions":["action"],"limitations":["limitation"]}',
     `Deterministic analysis context: ${JSON.stringify(context)}`,
   ].join('\n');
+  const body = {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: getProfitAnalysisGenerationConfig(),
+  };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 75_000);
-  let payload;
-  let responseStatus = 200;
+  let result;
   try {
-    const result = await requestGemini({
-      model: configuredModel,
-      feature: 'profit_analysis',
-      apiKey: configuredKey,
-      fetchImpl,
-      signal: controller.signal,
-      timeoutMs: 30000,
-      maxRetries: 1,
-      body: {
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: getProfitAnalysisGenerationConfig(),
-      },
-    });
-    payload = result.payload;
+    result = requestGemini
+      ? await requestGemini({ model, feature: 'profit_analysis', apiKey, fetchImpl, signal: controller.signal, timeoutMs: 30_000, maxRetries: 1, body })
+      : await requestProvider({ feature: 'profit_analysis', model, apiKey, fetchImpl, signal: controller.signal, body, validateResponse: validateProfitAnalysis });
   } catch (error) {
     if (error && typeof error === 'object') {
-      error.provider ||= 'gemini';
-      error.model ||= configuredModel;
+      error.provider ||= requestGemini ? 'gemini' : 'unknown';
+      error.model ||= model;
     }
     throw error;
   } finally {
     clearTimeout(timeout);
   }
+  const payload = result.payload;
   const finishReason = payload?.candidates?.[0]?.finishReason || 'unknown';
   const responseText = extractText(payload);
   const structured = parseJson(responseText);
-  if (!structured || typeof structured.analysis !== 'string' || typeof structured.suggestion !== 'string') {
-    const error = new Error(`${provider} returned incomplete structured profit analysis (finish reason: ${finishReason})`);
-    error.providerStatus = responseStatus;
+  if (!validateProfitAnalysis(structured)) {
+    const error = new Error(`AI provider returned incomplete structured profit analysis (finish reason: ${finishReason})`);
+    error.providerStatus = 200;
     error.providerCode = finishReason;
     error.category = 'provider_error';
-    error.model = payload?.modelVersion || configuredModel;
-    error.responseId = payload?.responseId || null;
-    error.modelVersion = payload?.modelVersion || null;
-    error.usageMetadata = payload?.usageMetadata || null;
+    error.provider = result.provider || 'unknown';
+    error.model = result.model || payload?.modelVersion || model;
     throw error;
   }
   return {
     success: true,
-    provider: 'gemini',
-    model: configuredModel,
+    provider: result.provider || 'gemini',
+    model: result.model || payload?.modelVersion || model,
+    latencyMs: result.latencyMs ?? null,
     analysis: structured.analysis,
     suggestion: structured.suggestion,
-    riskLevel: ['low', 'medium', 'high', 'unknown'].includes(String(structured.riskLevel).toLowerCase()) ? String(structured.riskLevel).toLowerCase() : 'unknown',
-    actions: Array.isArray(structured.actions) ? structured.actions.filter((item) => typeof item === 'string').slice(0, 5) : [],
-    limitations: Array.isArray(structured.limitations) ? structured.limitations.filter((item) => typeof item === 'string').slice(0, 6) : [],
+    riskLevel: String(structured.riskLevel).toLowerCase(),
+    actions: structured.actions.slice(0, 5),
+    limitations: structured.limitations.slice(0, 6),
     generatedAt: new Date().toISOString(),
   };
 };
 
-export const generateProfitAnalysis = async ({ context, ownerId, cacheScope, fetchImpl = fetch, apiKey = getApiKey(), model = getGeminiModel(), requestGemini = requestGeminiApi }) => {
-  if (!ownerId) return generateProfitAnalysisUncached({ context, fetchImpl, apiKey, model, requestGemini });
-  const cacheModel = model;
+export const generateProfitAnalysis = async ({ context, ownerId, cacheScope, fetchImpl = fetch, apiKey = getApiKey(), model = getGeminiModel(), requestProvider = requestAiProvider, requestGemini = null }) => {
+  if (!ownerId) return generateProfitAnalysisUncached({ context, fetchImpl, apiKey, model, requestProvider, requestGemini });
   return runCachedAiAnalysis({
     ownerId,
     feature: 'profit_analysis',
-    model: cacheModel,
+    model: getAiProviderCacheModel(),
     cacheScope: cacheScope ?? 'profit-analysis',
-    promptVersion: 'profit-analysis-v1',
+    promptVersion: 'profit-analysis-v2-central-ai-provider',
     sourceData: context,
-    generate: () => generateProfitAnalysisUncached({ context, fetchImpl, apiKey, model, requestGemini }),
+    generate: () => generateProfitAnalysisUncached({ context, fetchImpl, apiKey, model, requestProvider, requestGemini }),
   });
 };
