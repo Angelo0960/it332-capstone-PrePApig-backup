@@ -1,7 +1,6 @@
 import express from 'express';
 import { CALACA_FACEBOOK_PRICE_POINT, fetchBatangasPigPrice } from '../services/pigPriceScraper.js';
 import { generatePigPriceAnalysis } from '../services/pigPriceAiService.js';
-import { searchPigPricesWeb } from '../services/webPigPriceSearchService.js';
 import { forecastPigMarketPrices } from '../services/pigMarketForecastService.js';
 import {
   DEFAULT_LOCATIONS,
@@ -32,26 +31,8 @@ marketPriceRouter.get('/pigs', rateLimit({ limit: 60, windowMs: 60000 }), async 
     };
     console.warn(JSON.stringify({ event: 'provincial_pig_price_source_failed', message: String(error.message || error).slice(0, 240) }));
   }
-  try {
-    if (process.env.SERPER_API_KEY || (process.env.GOOGLE_SEARCH_API_KEY && process.env.GOOGLE_SEARCH_ENGINE_ID)) {
-      const facebookResult = await searchPigPricesWeb({ locations: result.priceSourceLocations });
-      result.pricePoints = [
-        ...facebookResult.pricePoints.map((point) => (
-          point.location === CALACA_FACEBOOK_PRICE_POINT.location
-            ? CALACA_FACEBOOK_PRICE_POINT
-            : point
-        )),
-        ...(result.provinceBenchmarks || []),
-      ];
-      result.priceSources = facebookResult.sources;
-      result.facebookSearchGeneratedAt = facebookResult.generatedAt;
-    } else {
-      result.facebookSearchError = 'Configure SERPER_API_KEY or Google Custom Search credentials to fetch Facebook prices';
-    }
-  } catch (searchError) {
-    result.facebookSearchError = 'Facebook price search is temporarily unavailable';
-    console.warn(JSON.stringify({ event: 'facebook_pig_price_search_failed', message: String(searchError.message || searchError).slice(0, 240) }));
-  }
+  result.pricePoints = [CALACA_FACEBOOK_PRICE_POINT, ...(result.provinceBenchmarks || [])];
+  result.facebookSearchError = 'External web search is disabled; the Calaca screenshot reference is unverified and province records remain separate.';
   res.status(200).json(result);
 });
 
@@ -92,19 +73,41 @@ marketPriceRouter.get('/forecast', authMiddleware, rateLimit({ limit: 20, window
 });
 
 marketPriceRouter.post('/pigs/ai-analysis', authMiddleware, rateLimit({ limit: 5, windowMs: 600000, key: (req) => req.user.id }), async (req, res) => {
-  // Web-grounded Responses requests can take longer than the default request timeout.
+  // Keep the request aligned with the configured bounded overall AI timeout.
   req.setTimeout(90_000);
   try {
     if (req.body?.locations !== undefined && (!Array.isArray(req.body.locations) || req.body.locations.length > 20 || req.body.locations.some((location) => typeof location !== 'string' || !location.trim() || location.length > 100))) {
       return res.status(400).json({ success: false, message: 'locations must contain at most 20 non-empty strings of up to 100 characters' });
     }
-    const priceData = await fetchBatangasPigPrice();
+    let priceData;
+    try {
+      priceData = await fetchBatangasPigPrice();
+    } catch {
+      console.warn(JSON.stringify({ event: 'pig_price_ai_source_unavailable', requestId: req.requestId || null }));
+      return res.status(200).json({
+        success: true,
+        available: false,
+        message: 'Verified official hog-price records are temporarily unavailable.',
+        pricePoints: [CALACA_FACEBOOK_PRICE_POINT],
+        limitations: ['The Calaca screenshot is user-provided and unverified; no AI interpretation was generated.'],
+      });
+    }
     const locations = Array.isArray(req.body?.locations) && req.body.locations.length > 0
       ? req.body.locations
       : DEFAULT_LOCATIONS;
-    let webSearchResult = null;
-    if (process.env.SERPER_API_KEY || (process.env.GOOGLE_SEARCH_API_KEY && process.env.GOOGLE_SEARCH_ENGINE_ID)) {
-      webSearchResult = await searchPigPricesWeb({ locations });
+    const verifiedPricePoints = (priceData.provinceBenchmarks || []).filter((point) => (
+      point.sourceType === 'official_statistic'
+      && point.sourceKind === 'official_statistic'
+      && point.verificationStatus === 'official_source'
+    ));
+    if (!verifiedPricePoints.length || !priceData.data) {
+      return res.status(200).json({
+        success: true,
+        available: false,
+        message: 'No verified official hog-price records are available for interpretation.',
+        pricePoints: [CALACA_FACEBOOK_PRICE_POINT, ...verifiedPricePoints],
+        limitations: ['The Calaca screenshot is user-provided and unverified; province references are not municipality-level buyer offers.'],
+      });
     }
     const providerConfig = getAiProviderConfig();
     const cacheModel = getAiProviderCacheModel();
@@ -112,62 +115,32 @@ marketPriceRouter.post('/pigs/ai-analysis', authMiddleware, rateLimit({ limit: 5
     console.log(JSON.stringify({
       event: 'pig_price_ai_started',
       requestId: req.requestId,
-      userId: req.user?.id,
-      locations,
       provider: providerConfig.provider,
       model: configuredModel,
-      externalSearchAvailable: Boolean(webSearchResult),
-      webSearchRequested: !webSearchResult && providerConfig.provider === 'openrouter',
     }));
 
-    let result;
-    try {
-      const provincialReference = {
-          location: priceData.data.location,
-          period: priceData.data.period,
-          pricePhpPerKg: priceData.data.pricePhpPerKg,
-          unit: priceData.data.unit,
-        };
-      const localPricePoints = [
-          CALACA_FACEBOOK_PRICE_POINT,
-          ...(priceData.provinceBenchmarks || []),
-          ...(webSearchResult?.pricePoints || []).filter((point) => point.location !== CALACA_FACEBOOK_PRICE_POINT.location),
-        ];
+    const provincialReference = {
+      location: priceData.data.location,
+      period: priceData.data.period,
+      pricePhpPerKg: priceData.data.pricePhpPerKg,
+      unit: priceData.data.unit,
+    };
+    const localPricePoints = [CALACA_FACEBOOK_PRICE_POINT, ...verifiedPricePoints];
 
-      result = await runCachedAiAnalysis({
-        ownerId: req.user.id,
-        feature: 'pig_price_analysis',
-        model: cacheModel,
-        cacheScope: [...locations].sort((a, b) => a.localeCompare(b)).join('|'),
-        promptVersion: 'pig-price-analysis-v3-central-ai-provider',
-        sourceData: { locations, webSearchAvailable: Boolean(webSearchResult), provincialReference, localPricePoints },
-        generate: () => generatePigPriceAnalysis({ locations, webSearchAvailable: Boolean(webSearchResult), provincialReference, localPricePoints }),
-      });
-    } catch (error) {
-      const webFound = webSearchResult?.pricePoints?.some((point) => point.pricePhpPerKg != null);
-      if (!webFound) throw error;
-      result = {
-        ...webSearchResult,
-        analysis: 'Prices were collected from public web-search snippets. They are liveweight price observations, not guaranteed buyer offers.',
-        suggestion: 'Verify the posting date, location, unit, and current buyer offer before selling.',
-        limitations: webSearchResult.limitations,
-      };
-    }
-    const sourcePoints = webSearchResult?.pricePoints || [CALACA_FACEBOOK_PRICE_POINT];
-    result.pricePoints = [
-      ...sourcePoints.map((point) => (
-        point.location === CALACA_FACEBOOK_PRICE_POINT.location
-          ? CALACA_FACEBOOK_PRICE_POINT
-          : point
-      )),
-      ...(priceData.provinceBenchmarks || []),
-    ];
+    const result = await runCachedAiAnalysis({
+      ownerId: req.user.id,
+      feature: 'pig_price_analysis',
+      model: cacheModel,
+      cacheScope: [...locations].sort((a, b) => a.localeCompare(b)).join('|'),
+      promptVersion: 'pig-price-analysis-v4-official-records-no-search',
+      sourceData: { locations, provincialReference, localPricePoints },
+      generate: () => generatePigPriceAnalysis({ locations, provincialReference, localPricePoints }),
+    });
+    result.pricePoints = [CALACA_FACEBOOK_PRICE_POINT, ...verifiedPricePoints];
     result.sources = [...new Map([
       ...(result.sources || []),
-      ...(webSearchResult?.sources || []),
-      ...(priceData.provinceBenchmarks || []).map((point) => ({ title: point.source, url: point.sourceUrl })),
+      ...verifiedPricePoints.map((point) => ({ title: point.source, url: point.sourceUrl })),
     ].filter((source) => source?.url).map((source) => [source.url, source])).values()];
-    if (webSearchResult) result.searchProvider = webSearchResult.provider;
 
     console.log(JSON.stringify({
       event: 'pig_price_ai_succeeded',
@@ -198,7 +171,7 @@ marketPriceRouter.post('/pigs/ai-analysis', authMiddleware, rateLimit({ limit: 5
       ? 'AI price analysis is not configured on the backend.'
       : error.category ? error.message
       : isQuotaError
-        ? 'AI provider credits or quota are unavailable. Local reference prices remain available. Configure a funded Gemini or OpenRouter provider, then retry.'
+        ? 'AI provider quota or credits are unavailable. No automatic provider switch was made. Local reference prices remain available; check the configured OpenRouter account and retry later.'
         : 'AI price analysis is temporarily unavailable. The local reference prices remain available.';
     res.status(status).json({
       success: false,

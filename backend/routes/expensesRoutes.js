@@ -2,8 +2,8 @@ import * as expenseController from '../controllers/expensesController.js';
 import express from 'express';
 import { authMiddleware } from '../middlewares/authMiddleware.js';
 import { validateBody, validateBatchOwnership } from '../middlewares/validate.js';
-import { generateExpenseAnalysis } from '../services/expenseAiService.js';
-import { getAiErrorHttpStatus } from '../services/aiGovernanceService.js';
+import expenseAiAnalysisHandler from '../controllers/expenseAiController.js';
+import { rateLimit } from '../middlewares/rateLimit.js';
 
 const expensesRouter = express.Router();
 expensesRouter.use(authMiddleware);
@@ -14,37 +14,7 @@ expensesRouter.get('/all', expenseController.getAllExpenses);
 
 expensesRouter.get('/summary', expenseController.getExpenseSummary);
 
-expensesRouter.post('/ai-analysis', async (req, res) => {
-    try {
-        const summary = req.body?.summary;
-        if (!summary || !Array.isArray(summary.breakdown)) {
-            return res.status(400).json({ success: false, message: 'Expense summary is required' });
-        }
-        const analysis = await generateExpenseAnalysis({
-            summary,
-            ownerId: req.user.id,
-            cacheScope: String(req.body?.cache_scope || 'expense-summary').slice(0, 160),
-        });
-        res.json(analysis);
-    } catch (error) {
-        const missingKey = String(error.message || '').includes('API key is not configured');
-        const category = error.category || (missingKey ? 'not_configured' : 'provider_error');
-        const status = getAiErrorHttpStatus(category);
-        console.error(JSON.stringify({
-            event: 'expense_ai_analysis_failed',
-            requestId: req.requestId || null,
-            category,
-            providerStatus: error.providerStatus || null,
-            model: error.model || null,
-        }));
-        res.status(status).json({
-            success: false,
-            message: error.category ? error.message : missingKey ? 'Expense AI analysis is not configured' : 'Expense AI analysis is temporarily unavailable',
-            errorCategory: category,
-            requestId: req.requestId || null,
-        });
-    }
-});
+expensesRouter.post('/ai-analysis', rateLimit({ limit: 5, windowMs: 600000, key: (req) => req.user.id }), validateBody({}), validateBatchOwnership, expenseAiAnalysisHandler);
 
 expensesRouter.get('/:id', expenseController.getExpenseById);
 

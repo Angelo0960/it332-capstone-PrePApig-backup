@@ -3,42 +3,56 @@ import test from 'node:test';
 import { generatePigPriceAnalysis } from '../services/geminiPigPriceService.js';
 
 const structured = {
-  pricePoints: [{ location: 'Lemery', pricePhpPerKg: 180, unit: 'PHP/kg liveweight', period: '2026-11-29', source: 'local source', sourceUrl: 'https://www.da.gov.ph/market-prices', status: 'found' }],
-  analytics: { descriptive: 'Local observations are available.', diagnostic: 'Coverage is limited.', prescriptive: 'Confirm the latest offer.' },
-  analysis: 'Local observations are available.',
-  suggestion: 'Confirm the latest offer.',
-  limitations: ['Local quotes may change.'],
+  analytics: { descriptive: 'The supplied provincial record is available.', diagnostic: 'Coverage is province-level and not a municipal buyer offer.', prescriptive: 'Confirm the latest buyer offer directly.' },
+  analysis: 'The supplied evidence is a province-level reference.',
+  suggestion: 'Confirm the current offer before selling.',
+  limitations: ['This does not establish a municipality-level price.'],
+};
+const verifiedPricePoint = {
+  location: 'Batangas province',
+  pricePhpPerKg: 172.73,
+  unit: 'PHP/kg liveweight',
+  period: '2026-06',
+  source: 'Philippine Statistics Authority',
+  sourceUrl: 'https://openstat.psa.gov.ph/pxweb/api/v1/prices',
+  sourceType: 'official_statistic',
+  sourceKind: 'official_statistic',
+  status: 'official_reference',
+  verificationStatus: 'official_source',
 };
 
-test('legacy Gemini price import path routes through centralized provider service', async () => {
+test('legacy Gemini price import path uses the centralized provider without search or generated prices', async () => {
   let request;
   const result = await generatePigPriceAnalysis({
     locations: ['Calaca', 'Lemery', 'Balayan', 'Tuy'],
     provincialReference: { pricePhpPerKg: 172.73, period: '2026-06' },
+    localPricePoints: [verifiedPricePoint, { location: 'Calaca', pricePhpPerKg: 180, status: 'found' }],
     requestProvider: async (options) => {
       request = options;
       return {
         payload: {
-          modelVersion: 'gemini-3.8-flash',
-          candidates: [{
-            content: { parts: [{ text: JSON.stringify(structured) }] },
-            groundingMetadata: { groundingChunks: [{ web: { title: 'Local source', uri: 'https://www.da.gov.ph/source' } }] },
-          }],
+          modelVersion: '@preset/prep-a-pig',
+          candidates: [{ content: { parts: [{ text: JSON.stringify(structured) }] } }],
         },
-        provider: 'gemini',
-        model: 'gemini-3.8-flash',
+        provider: 'openrouter',
+        model: '@preset/prep-a-pig',
       };
     },
   });
 
   assert.equal(result.success, true);
-  assert.equal(result.provider, 'gemini');
-  assert.equal(result.model, 'gemini-3.8-flash');
+  assert.equal(result.provider, 'openrouter');
+  assert.equal(result.model, '@preset/prep-a-pig');
+  assert.equal(result.pricePoints.length, 1);
+  assert.equal(result.pricePoints[0].pricePhpPerKg, verifiedPricePoint.pricePhpPerKg);
+  assert.equal(result.pricePoints[0].verificationStatus, 'official_source');
+  assert.equal(Object.hasOwn(result.pricePoints[0], 'sourceType'), false);
   assert.equal(result.sources.length, 1);
+  assert.equal(result.sources[0].url, verifiedPricePoint.sourceUrl);
   assert.equal(result.suggestion, structured.suggestion);
-  assert.deepEqual(request.body.tools, [{ google_search: {} }]);
-  assert.equal(request.body.generationConfig.responseMimeType, 'application/json');
-  assert.match(request.body.contents[0].parts[0].text, /Calaca/);
+  assert.equal(request.body.tools, undefined);
+  assert.equal(request.body.contents[0].parts[0].text.includes('Calaca'), true);
+  assert.equal(request.body.contents[0].parts[0].text.includes('172.73'), true);
 });
 
 test('central provider reports missing configuration without exposing a key', async () => {

@@ -60,8 +60,8 @@ test('deterministic uploaded-feed forecast route works without an AI provider', 
   assert.equal(Object.hasOwn(result, 'aiAnalysis'), false);
 });
 
-test('expense AI endpoint validates its payload before provider access', async () => {
-  const response = await request('/expenses/ai-analysis', { summary: {} });
+test('expense AI endpoint rejects invalid filters before database or provider access', async () => {
+  const response = await request('/expenses/ai-analysis', { from: 'not-a-date', to: '2026-11-29' });
   const result = await response.json();
   assert.equal(response.status, 400);
   assert.equal(result.success, false);

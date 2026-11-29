@@ -70,6 +70,9 @@ test('profit analysis uses the centralized OpenRouter provider and preserves det
     analysis: 'ok', suggestion: 'next', riskLevel: 'low', actions: [], limitations: [],
   }), true);
   assert.equal(request.validateResponse({ analysis: 'partial' }), false);
+  assert.equal(request.validateResponse({
+    analysis: 'ok', suggestion: 'next', riskLevel: 'low', actions: [], limitations: [], fabricatedField: 'extra',
+  }), false);
   assert.deepEqual(request.body.generationConfig.responseJsonSchema, getProfitAnalysisGenerationConfig().responseJsonSchema);
   assert.match(request.body.contents[0].parts[0].text, /Do not calculate or alter monetary totals/);
   assert.match(request.body.contents[0].parts[0].text, /"estimatedMarginPhp":450/);

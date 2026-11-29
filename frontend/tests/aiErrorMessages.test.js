@@ -12,3 +12,12 @@ test('distinguishes the app request-rate cap from an AI provider rate limit', ()
   assert.match(getAiErrorMessage('app_quota_rpm'), /PrepAPig.*own.*per-minute/i);
   assert.match(getAiErrorMessage('quota_rpm'), /AI provider.*rate limit/i);
 });
+
+test('maps permanent provider and response-validation failures to actionable safe messages', () => {
+  assert.match(getAiErrorMessage('authentication'), /authentication failed/i);
+  assert.match(getAiErrorMessage('billing'), /billing|credits/i);
+  assert.match(getAiErrorMessage('permission'), /permission denied/i);
+  assert.match(getAiErrorMessage('provider_not_found'), /preset|endpoint.*not found/i);
+  assert.match(getAiErrorMessage('timeout'), /timed out/i);
+  assert.match(getAiErrorMessage('schema_validation'), /required analysis fields/i);
+});

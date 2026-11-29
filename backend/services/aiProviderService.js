@@ -21,11 +21,11 @@ const getGeminiApiKey = (environment) => String(
 
 export const getAiProviderConfig = (environment = process.env) => {
   const provider = String(environment.AI_PROVIDER || 'openrouter').trim().toLowerCase();
-  const fallbackValue = String(environment.AI_FALLBACK_PROVIDER || '').trim().toLowerCase();
-  const fallbackProvider = fallbackValue === 'gemini' ? 'gemini' : null;
   return {
     provider,
-    fallbackProvider,
+    // Cross-provider fallback is deliberately disabled: it can disclose the same
+    // farm context to another vendor and bypass the user's provider choice.
+    fallbackProvider: null,
     openRouterModel: String(environment.OPENROUTER_MODEL || '').trim() || OPENROUTER_DEFAULT_PRESET,
     openRouterBaseUrl: String(environment.OPENROUTER_BASE_URL || '').trim() || OPENROUTER_DEFAULT_BASE_URL,
     hasOpenRouterKey: Boolean(String(environment.OPENROUTER_API_KEY || '').trim()),
@@ -39,9 +39,7 @@ export const getAiProviderCacheModel = (environment = process.env) => {
   const primary = config.provider === 'openrouter'
     ? `openrouter:${config.openRouterModel}`
     : config.provider === 'gemini' ? `gemini:${geminiModel}` : `unsupported:${config.provider}`;
-  return config.fallbackProvider === 'gemini' && config.provider !== 'gemini'
-    ? `${primary}>gemini:${geminiModel}`
-    : primary;
+  return primary;
 };
 
 const clampRetryAfter = (value) => {
@@ -61,15 +59,14 @@ export const classifyOpenRouterFailure = ({ status = null, payload = null, error
   let retryable = false;
   if (status === 400 || status === 422) category = 'invalid_request';
   else if (status === 401 || /invalid api key|unauthorized|authentication/.test(text)) category = 'authentication';
-  else if (status === 402) {
-    category = 'quota_unknown';
-    retryable = /in.?flight budget|temporarily unavailable|try again/.test(text);
-  } else if (status === 403 || /forbidden|permission denied/.test(text)) category = 'permission';
+  else if (status === 402) category = 'billing';
+  else if (status === 403 || /forbidden|permission denied/.test(text)) category = 'permission';
   else if (status === 404) category = 'provider_not_found';
   else if (status === 429) { category = 'quota_rpm'; retryable = true; }
-  else if (status === 408) { category = 'network'; retryable = true; }
+  else if (status === 408 || error?.name === 'TimeoutError') { category = 'timeout'; retryable = true; }
+  else if (error?.name === 'AbortError') category = 'cancelled';
   else if (status != null && status >= 500) { category = 'provider_error'; retryable = true; }
-  else if (!status || error?.name === 'AbortError' || error instanceof TypeError) { category = 'network'; retryable = true; }
+  else if (!status || error instanceof TypeError) { category = 'network'; retryable = true; }
   const retryAfterSeconds = clampRetryAfter(retryAfter);
   return { category, retryable, providerStatus: status || null, retryAfterSeconds };
 };
@@ -81,9 +78,15 @@ export class AiProviderError extends Error {
       invalid_request: 'The AI provider rejected the analysis request format.',
       authentication: 'AI provider authentication failed. Check the backend key configuration.',
       permission: 'AI provider permission denied. Check the configured project and preset access.',
-      quota_unknown: 'AI provider credits or quota are exhausted or unavailable.',
+      billing: 'AI provider billing or credit restrictions blocked the request. No retry was made.',
       quota_rpm: 'AI provider request rate limit reached. Wait before trying again.',
       provider_not_found: 'The AI provider endpoint or configured preset was not found.',
+      timeout: 'AI analysis timed out. Try again later.',
+      cancelled: 'AI analysis was cancelled.',
+      empty_response: 'The AI provider returned an empty response.',
+      invalid_json: 'The AI provider returned invalid or incomplete JSON.',
+      truncated_response: 'The AI provider response was cut off before it was complete.',
+      schema_validation: 'The AI provider response did not match the required analysis fields.',
       network: 'AI provider could not be reached. Check the backend network connection.',
       provider_error: 'AI provider returned an invalid or unavailable response.',
     }[category] || 'AI provider returned an invalid or unavailable response.';
@@ -105,12 +108,13 @@ const safeLog = (logger, level, event) => {
 const getOpenRouterEndpoint = (baseUrl) => {
   let url;
   try { url = new URL(baseUrl); } catch { throw new AiProviderError('not_configured'); }
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+  const path = url.pathname.replace(/\/+$/, '');
+  if (url.origin !== 'https://openrouter.ai' || url.username || url.password || url.search || url.hash
+    || !['/api/v1', '/api/v1/chat/completions'].includes(path)) {
     throw new AiProviderError('not_configured');
   }
-  const path = url.pathname.replace(/\/+$/, '');
   if (path.endsWith('/chat/completions')) return url.toString().replace(/\/$/, '');
-  url.pathname = `${path}/chat/completions`.replace(/^\/\//, '/');
+  url.pathname = `${path}/chat/completions`;
   return url.toString().replace(/\/$/, '');
 };
 
@@ -127,7 +131,7 @@ const geminiContentsToMessages = (body = {}) => {
   return messages;
 };
 
-const getJsonResponseFormat = (body = {}) => {
+const getJsonResponseFormat = (body = {}, feature = 'prep_a_pig_analysis') => {
   const generation = body.generationConfig || body.generation_config || {};
   const schema = generation.responseJsonSchema || generation.response_json_schema;
   if (schema) {
@@ -137,14 +141,14 @@ const getJsonResponseFormat = (body = {}) => {
       const output = Object.fromEntries(Object.entries(value).map(([key, child]) => [key, makeStrict(child)]));
       if (output.type === 'object') {
         output.additionalProperties = false;
-        if (output.properties && !output.required) output.required = Object.keys(output.properties);
+        if (output.properties) output.required = Object.keys(output.properties);
       }
       return output;
     };
     return {
       type: 'json_schema',
       json_schema: {
-        name: 'prep_a_pig_analysis',
+        name: String(feature).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'prep_a_pig_analysis',
         strict: true,
         schema: makeStrict(schema),
       },
@@ -156,8 +160,43 @@ const getJsonResponseFormat = (body = {}) => {
   return null;
 };
 
-const parseOpenRouterJson = (text) => {
-  try { return JSON.parse(text); } catch { return null; }
+export const parseStructuredJson = (value) => {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!text) return null;
+  const fenced = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const candidate = (fenced?.[1] || text).trim();
+  try {
+    const parsed = JSON.parse(candidate);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch { /* Try a single balanced object after optional prose. */ }
+
+  const start = candidate.indexOf('{');
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < candidate.length; index += 1) {
+    const character = candidate[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '"') inString = true;
+    else if (character === '{') depth += 1;
+    else if (character === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        try {
+          const parsed = JSON.parse(candidate.slice(start, index + 1));
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+        } catch { return null; }
+      }
+    }
+  }
+  return null;
 };
 
 const extractOpenRouterText = (payload) => {
@@ -172,11 +211,11 @@ const extractProviderText = (payload) => payload?.candidates?.[0]?.content?.part
 
 const validateProviderPayload = (result, validator) => {
   if (typeof validator !== 'function') return result;
-  const parsed = parseOpenRouterJson(extractProviderText(result?.payload));
+  const parsed = parseStructuredJson(extractProviderText(result?.payload));
   let valid = false;
   try { valid = Boolean(parsed && validator(parsed)); } catch { valid = false; }
   if (!valid) {
-    throw new AiProviderError('provider_error', {
+    throw new AiProviderError('schema_validation', {
       provider: result?.provider || 'unknown',
       model: result?.model || result?.payload?.modelVersion || null,
       providerStatus: 200,
@@ -236,7 +275,7 @@ export const createAiProviderService = ({
     }
   };
 
-  const requestOpenRouter = async ({ feature, model, baseUrl, apiKey, body, openRouterOptions, validateResponse, fetchImpl, signal, timeoutMs, maxRetries, retryBaseDelayMs }) => {
+  const requestOpenRouter = async ({ feature, model, baseUrl, apiKey, body, validateResponse, fetchImpl, signal, timeoutMs, maxRetries, retryBaseDelayMs }) => {
     const endpoint = getOpenRouterEndpoint(baseUrl);
     const requestId = randomUUID();
     const headers = {
@@ -246,30 +285,34 @@ export const createAiProviderService = ({
     };
     const referer = String(getEnvironment().OPENROUTER_HTTP_REFERER || '').trim();
     if (referer) headers['HTTP-Referer'] = referer;
-    const messages = Array.isArray(openRouterOptions?.messages)
-      ? openRouterOptions.messages
-      : geminiContentsToMessages(body);
+    const messages = geminiContentsToMessages(body);
     if (!messages.length) throw new AiProviderError('invalid_request', { model, requestId });
+
+    const responseFormat = getJsonResponseFormat(body, feature);
     const requestBody = {
-      ...(getJsonResponseFormat(body) ? { response_format: getJsonResponseFormat(body) } : {}),
-      ...openRouterOptions,
+      ...(responseFormat ? { response_format: responseFormat } : {}),
       model,
       messages,
       stream: false,
+      provider: {
+        max_price: { prompt: 0, completion: 0 },
+        require_parameters: true,
+      },
     };
-    delete requestBody.signal;
-
+    let jsonObjectFallback = false;
+    let retryCount = 0;
     let lastFailure;
-    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    while (retryCount <= maxRetries) {
+      const attemptNumber = retryCount + (jsonObjectFallback ? 2 : 1);
       const startedAt = now();
       const controller = new AbortController();
-      const abortFromCaller = () => controller.abort();
-      if (signal?.aborted) controller.abort();
+      const abortFromCaller = () => controller.abort(signal.reason);
+      if (signal?.aborted) controller.abort(signal.reason);
       else signal?.addEventListener('abort', abortFromCaller, { once: true });
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      const timeout = setTimeout(() => controller.abort(new DOMException('AI provider request timed out', 'TimeoutError')), timeoutMs);
       let status = null;
       try {
-        safeLog(logger, 'info', { event: 'ai_provider_request_started', provider: 'openrouter', feature, model, requestId, attempt: attempt + 1 });
+        safeLog(logger, 'info', { event: 'ai_provider_request_started', provider: 'openrouter', feature, model, requestId, attempt: attemptNumber, responseFormat: requestBody.response_format?.type || null });
         const response = await fetchImpl(endpoint, {
           method: 'POST', headers, body: JSON.stringify(requestBody), signal: controller.signal,
         });
@@ -279,15 +322,27 @@ export const createAiProviderService = ({
         try { payload = responseText ? JSON.parse(responseText) : null; } catch { payload = null; }
         if (!response.ok) {
           const failure = classifyOpenRouterFailure({ status, payload, retryAfter: response.headers?.get?.('retry-after') });
+          const upstreamText = [payload?.error?.code, payload?.error?.type, payload?.error?.message].filter(Boolean).join(' ').toLowerCase();
+          const schemaUnsupported = responseFormat?.type === 'json_schema'
+            && !jsonObjectFallback
+            && /response[_ -]?format|json[_ -]?schema|structured output/.test(upstreamText)
+            && /unsupported|not supported|does not support|not available/.test(upstreamText);
+          if (schemaUnsupported) {
+            jsonObjectFallback = true;
+            requestBody.response_format = { type: 'json_object' };
+            safeLog(logger, 'warn', { event: 'ai_provider_schema_mode_downgraded', provider: 'openrouter', feature, model, requestId, providerStatus: status });
+            continue;
+          }
           lastFailure = new AiProviderError(failure.category, {
             provider: 'openrouter', model, providerStatus: status, retryAfterSeconds: failure.retryAfterSeconds, requestId,
           });
-          safeLog(logger, 'warn', { event: 'ai_provider_request_failed', provider: 'openrouter', feature, model, requestId, attempt: attempt + 1, providerStatus: status, category: failure.category, latencyMs: Math.max(0, now() - startedAt) });
-          if (failure.retryable && attempt < maxRetries) {
+          safeLog(logger, 'warn', { event: 'ai_provider_request_failed', provider: 'openrouter', feature, model, requestId, attempt: attemptNumber, providerStatus: status, category: failure.category, latencyMs: Math.max(0, now() - startedAt) });
+          if (failure.retryable && retryCount < maxRetries) {
             const providerDelay = failure.retryAfterSeconds == null ? 0 : Math.ceil(failure.retryAfterSeconds * 1000);
             if (providerDelay <= MAX_RETRY_DELAY_MS) {
-              const exponentialDelay = Math.min(retryBaseDelayMs * (2 ** attempt), MAX_RETRY_DELAY_MS);
+              const exponentialDelay = Math.min(retryBaseDelayMs * (2 ** retryCount), MAX_RETRY_DELAY_MS);
               const jitteredDelay = Math.min(MAX_RETRY_DELAY_MS, Math.round(exponentialDelay * (0.9 + random() * 0.2)));
+              retryCount += 1;
               await sleep(Math.max(providerDelay, jitteredDelay));
               continue;
             }
@@ -295,44 +350,42 @@ export const createAiProviderService = ({
           throw lastFailure;
         }
         const text = extractOpenRouterText(payload);
-        if (!text) {
-          lastFailure = new AiProviderError('provider_error', { provider: 'openrouter', model: payload?.model || model, providerStatus: status, requestId });
-          if (attempt < maxRetries) {
-            const delay = Math.min(MAX_RETRY_DELAY_MS, retryBaseDelayMs * (2 ** attempt));
-            await sleep(delay);
-            continue;
-          }
-          throw lastFailure;
+        const finishReason = String(payload?.choices?.[0]?.finish_reason || '').toLowerCase();
+        const structured = text ? parseStructuredJson(text) : null;
+        let category = !text ? 'empty_response' : !structured
+          ? finishReason === 'length' ? 'truncated_response' : 'invalid_json'
+          : null;
+        if (!category && typeof validateResponse === 'function') {
+          let valid = false;
+          try { valid = Boolean(validateResponse(structured)); } catch { valid = false; }
+          if (!valid) category = 'schema_validation';
         }
-        const shouldValidateJson = Boolean(requestBody.response_format || typeof validateResponse === 'function');
-        const structured = shouldValidateJson ? parseOpenRouterJson(text) : null;
-        let validStructuredResponse = Boolean(structured);
-        if (validStructuredResponse && typeof validateResponse === 'function') {
-          try { validStructuredResponse = Boolean(validateResponse(structured)); } catch { validStructuredResponse = false; }
-        }
-        if (shouldValidateJson && !validStructuredResponse) {
-          lastFailure = new AiProviderError('provider_error', { provider: 'openrouter', model: payload?.model || model, providerStatus: status, requestId });
-          if (attempt < maxRetries) {
-            await sleep(Math.min(MAX_RETRY_DELAY_MS, retryBaseDelayMs * (2 ** attempt)));
+        if (category) {
+          lastFailure = new AiProviderError(category, { provider: 'openrouter', model: payload?.model || model, providerStatus: status, requestId });
+          safeLog(logger, 'warn', { event: 'ai_provider_response_rejected', provider: 'openrouter', feature, model: payload?.model || model, requestId, attempt: attemptNumber, providerStatus: status, category, finishReason: finishReason || null, latencyMs: Math.max(0, now() - startedAt) });
+          if (retryCount < maxRetries) {
+            retryCount += 1;
+            await sleep(Math.min(MAX_RETRY_DELAY_MS, retryBaseDelayMs * (2 ** (retryCount - 1))));
             continue;
           }
           throw lastFailure;
         }
         const resolvedModel = String(payload?.model || model);
         const latencyMs = Math.max(0, now() - startedAt);
-        safeLog(logger, 'info', { event: 'ai_provider_request_succeeded', provider: 'openrouter', feature, model: resolvedModel, requestId, attempt: attempt + 1, latencyMs, promptTokens: payload?.usage?.prompt_tokens ?? null, outputTokens: payload?.usage?.completion_tokens ?? null });
+        safeLog(logger, 'info', { event: 'ai_provider_request_succeeded', provider: 'openrouter', feature, model: resolvedModel, requestId, attempt: attemptNumber, latencyMs, promptTokens: payload?.usage?.prompt_tokens ?? null, outputTokens: payload?.usage?.completion_tokens ?? null });
         return {
           payload: makeGeminiCompatiblePayload(payload, text),
           provider: 'openrouter', model: resolvedModel, requestId, latencyMs,
         };
       } catch (error) {
         if (error instanceof AiProviderError) throw error;
-        const failure = classifyOpenRouterFailure({ status, error });
+        const failure = classifyOpenRouterFailure({ status, error: controller.signal.aborted ? controller.signal.reason || error : error });
         lastFailure = new AiProviderError(failure.category, { provider: 'openrouter', model, providerStatus: status, requestId });
-        safeLog(logger, 'warn', { event: 'ai_provider_request_failed', provider: 'openrouter', feature, model, requestId, attempt: attempt + 1, providerStatus: status, category: failure.category, latencyMs: Math.max(0, now() - startedAt) });
-        if (failure.retryable && attempt < maxRetries && !signal?.aborted) {
-          const exponentialDelay = Math.min(retryBaseDelayMs * (2 ** attempt), MAX_RETRY_DELAY_MS);
+        safeLog(logger, 'warn', { event: 'ai_provider_request_failed', provider: 'openrouter', feature, model, requestId, attempt: attemptNumber, providerStatus: status, category: failure.category, latencyMs: Math.max(0, now() - startedAt) });
+        if (failure.retryable && retryCount < maxRetries && !signal?.aborted) {
+          const exponentialDelay = Math.min(retryBaseDelayMs * (2 ** retryCount), MAX_RETRY_DELAY_MS);
           const jitteredDelay = Math.min(MAX_RETRY_DELAY_MS, Math.round(exponentialDelay * (0.9 + random() * 0.2)));
+          retryCount += 1;
           await sleep(jitteredDelay);
           continue;
         }
@@ -375,7 +428,7 @@ export const createAiProviderService = ({
     const abortFromCaller = () => totalController.abort();
     if (signal?.aborted) totalController.abort();
     else signal?.addEventListener('abort', abortFromCaller, { once: true });
-    const overallTimeout = setTimeout(() => totalController.abort(), totalTimeoutMs);
+    const overallTimeout = setTimeout(() => totalController.abort(new DOMException('AI analysis timed out', 'TimeoutError')), totalTimeoutMs);
     const requestSignal = totalController.signal;
 
     try {
@@ -385,7 +438,6 @@ export const createAiProviderService = ({
       }
       if (config.provider !== 'openrouter') throw new AiProviderError('not_configured', { provider: config.provider });
 
-      let primaryError;
       if (config.hasOpenRouterKey || String(openRouterApiKey || '').trim()) {
         try {
           return await requestOpenRouter({
@@ -394,7 +446,6 @@ export const createAiProviderService = ({
             baseUrl: config.openRouterBaseUrl,
             apiKey: String(openRouterApiKey || environment.OPENROUTER_API_KEY || '').trim(),
             body,
-            openRouterOptions,
             validateResponse,
             fetchImpl,
             signal: requestSignal,
@@ -403,25 +454,10 @@ export const createAiProviderService = ({
             retryBaseDelayMs,
           });
         } catch (error) {
-          primaryError = error;
-        }
-      } else {
-        primaryError = new AiProviderError('not_configured', { provider: 'openrouter', model: config.openRouterModel });
-      }
-
-      if (requestSignal.aborted) throw primaryError;
-      if (config.fallbackProvider === 'gemini') {
-        try {
-          safeLog(logger, 'warn', { event: 'ai_provider_fallback_started', fromProvider: 'openrouter', toProvider: 'gemini', feature, category: primaryError.category || 'provider_error', providerStatus: primaryError.providerStatus || null });
-          const result = await callGemini({ model: geminiModel, feature, apiKey: geminiKey, body, validateResponse, fetchImpl, signal: requestSignal, timeoutMs: attemptTimeoutMs, maxRetries: retries, retryBaseDelayMs, storage });
-          const validated = validateProviderPayload(result, validateResponse);
-          return { ...validated, provider: 'gemini', model: result.payload?.modelVersion || geminiModel, fallbackFrom: 'openrouter' };
-        } catch (fallbackError) {
-          safeLog(logger, 'error', { event: 'ai_provider_fallback_failed', fromProvider: 'openrouter', toProvider: 'gemini', feature, category: fallbackError.category || 'provider_error', providerStatus: fallbackError.providerStatus || null });
-          if (fallbackError instanceof AiGovernanceError || fallbackError instanceof AiProviderError) throw fallbackError;
+          throw error;
         }
       }
-      throw primaryError;
+      throw new AiProviderError('not_configured', { provider: 'openrouter', model: config.openRouterModel });
     } finally {
       clearTimeout(overallTimeout);
       signal?.removeEventListener('abort', abortFromCaller);

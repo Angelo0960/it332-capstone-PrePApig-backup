@@ -19,24 +19,22 @@ services:
         sync: false
       - key: JWT_SECRET
         sync: false
-      - key: OPENAI_API_KEY
-        sync: false
-      - key: OPENAI_MODEL
-        sync: false
-      - key: OPENAI_BASE_URL
-        sync: false
-      - key: OPENAI_RESPONSES_URL
-        sync: false
-      - key: OPENAI_CHAT_COMPLETIONS_URL
-        sync: false
+      - key: AI_PROVIDER
+        value: openrouter
+      - key: AI_FALLBACK_PROVIDER
+        value: ""
+      - key: OPENROUTER_BASE_URL
+        value: https://openrouter.ai/api/v1
       - key: OPENROUTER_API_KEY
         sync: false
       - key: OPENROUTER_MODEL
-        sync: false
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: GEMINI_MODEL
-        sync: false
+        value: '@preset/prep-a-pig'
+      - key: AI_REQUEST_TIMEOUT_MS
+        value: "30000"
+      - key: AI_TOTAL_TIMEOUT_MS
+        value: "90000"
+      - key: AI_MAX_RETRIES
+        value: "1"
       - key: SERPER_API_KEY
         sync: false
       - key: GOOGLE_SEARCH_API_KEY

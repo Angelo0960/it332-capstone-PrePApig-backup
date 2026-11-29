@@ -25,9 +25,11 @@ test('uses the centralized OpenRouter result for feed forecast interpretation wi
   let responseValidator;
   const result = await generateFeedForecastAnalysis({
     forecast,
-    requestProviderImpl: async ({ prompt, validateResponse }) => {
+    requestProviderImpl: async ({ prompt, validateResponse, generationConfig }) => {
       calls.push(prompt);
       responseValidator = validateResponse;
+      assert.equal(generationConfig.responseJsonSchema.type, 'object');
+      assert.deepEqual(generationConfig.responseJsonSchema.properties.riskLevel.enum, ['low', 'medium', 'high', 'unknown']);
       return { structured, provider: 'openrouter', model: '@preset/prep-a-pig', latencyMs: 123 };
     },
   });
@@ -35,6 +37,7 @@ test('uses the centralized OpenRouter result for feed forecast interpretation wi
   assert.equal(calls.length, 1);
   assert.equal(responseValidator(structured), true);
   assert.equal(responseValidator({ ...structured, suggestion: 'Buy 10 bags.' }), false);
+  assert.equal(responseValidator({ ...structured, fabricatedField: 'not part of the feed schema' }), false);
   assert.match(calls[0], /backend figures are authoritative/i);
   assert.match(calls[0], /Do not calculate, change, round, or restate any numerical figure/);
   assert.equal(result.provider, 'openrouter');

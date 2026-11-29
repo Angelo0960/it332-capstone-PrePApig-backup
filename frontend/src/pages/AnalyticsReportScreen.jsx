@@ -39,6 +39,7 @@ import { getUserCacheKey, readCache, writeCache } from '../utils/cache.js';
 import { buildBatchDisplayNames } from '../utils/batchNames.js';
 import { shouldResetFeedForecastAi } from '../utils/feedForecastAiState.js';
 import { getAiErrorMessage } from '../utils/aiErrorMessages.js';
+import { isCurrentAiRequest } from '../utils/aiRequestState.js';
 
 // ────────────────────────────────────────────────────────────────
 
@@ -56,6 +57,15 @@ const hasDisplayablePrice = (point) => {
 const availablePricePoints = (points) => (Array.isArray(points) ? points.filter(hasDisplayablePrice) : []);
 
 
+
+const getReportDateQuery = (dateRange) => {
+  const end = new Date();
+  const start = new Date(end);
+  if (dateRange === 'This month') start.setDate(1);
+  else if (dateRange === 'Last 90 days') start.setDate(start.getDate() - 89);
+  else start.setDate(start.getDate() - 29);
+  return `from=${start.toISOString().slice(0, 10)}&to=${end.toISOString().slice(0, 10)}`;
+};
 
 const getAnalysisText = (value) => (typeof value === 'string' ? value.trim() : '');
 const hashAnalysisInputs = (inputs) => {
@@ -129,17 +139,12 @@ export default function AnalyticsReportsScreen() {
   const aiAbortController = useRef(null);
   const feedAiAbortController = useRef(null);
   const expenseAiAbortController = useRef(null);
+  const expenseAiLock = useRef(false);
+  const expenseAiRequestRef = useRef(null);
   const profitAiAbortController = useRef(null);
 
 
-  const getDateQuery = () => {
-    const end = new Date();
-    const start = new Date(end);
-    if (dateRange === 'This month') start.setDate(1);
-    else if (dateRange === 'Last 90 days') start.setDate(start.getDate() - 89);
-    else start.setDate(start.getDate() - 29);
-    return `from=${start.toISOString().slice(0, 10)}&to=${end.toISOString().slice(0, 10)}`;
-  };
+  const getDateQuery = () => getReportDateQuery(dateRange);
 
   useEffect(() => () => {
     aiAbortController.current?.abort();
@@ -362,9 +367,9 @@ export default function AnalyticsReportsScreen() {
 
     const cacheKey = `price-ai-analysis-v8:${getUserCacheKey()}:${hashAnalysisInputs({ locations, pricePoints, pigPriceReference })}`;
     const cachedAnalysis = readCache(cacheKey, Number.POSITIVE_INFINITY);
-    const hasCachedPriceAnalysis = Boolean(cachedAnalysis && !bypassCache);
+    const hasCachedPriceAnalysis = Boolean(cachedAnalysis);
     if (cachedAnalysis && !bypassCache) {
-      setAiAnalysis(cachedAnalysis);
+      setAiAnalysis({ ...cachedAnalysis, _cacheKey: cacheKey, _cached: true, _stale: false });
       setPricePoints(availablePricePoints(cachedAnalysis.pricePoints));
       setAiAnalysisError(null);
     }
@@ -386,6 +391,7 @@ export default function AnalyticsReportsScreen() {
         signal: controller.signal,
       });
       const json = await response.json();
+      if (!isCurrentAiRequest(controller, aiAbortController.current)) return;
       if (!response.ok || !json.success) {
         const requestId = response.headers.get('x-request-id') || json.requestId || 'unavailable';
         console.error('Pig-price AI request failed', { status: response.status, requestId, message: json.message });
@@ -393,21 +399,35 @@ export default function AnalyticsReportsScreen() {
         error.category = json.errorCategory;
         throw error;
       }
-      setAiAnalysis(json);
+      if (json.available === false) {
+        setAiAnalysis((current) => {
+          const lastKnown = current || (cachedAnalysis ? { ...cachedAnalysis, _cacheKey: cacheKey, _cached: true } : null);
+          return lastKnown ? { ...lastKnown, _stale: true, _refreshFailed: true } : null;
+        });
+        setAiAnalysisError(json.message || 'No verified official price records are available for analysis.');
+        setPricePoints(availablePricePoints(json.pricePoints));
+        return;
+      }
+      const result = { ...json, _cacheKey: cacheKey, _cached: false, _stale: false, _refreshFailed: false };
+      setAiAnalysis(result);
       setAiAnalysisError(json.cacheMetadata?.error
         ? getAiErrorMessage(json.cacheMetadata.error.category, json.cacheMetadata.error.message)
         : null);
       setPricePoints(availablePricePoints(json.pricePoints));
       writeCache(cacheKey, json);
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || !isCurrentAiRequest(controller, aiAbortController.current)) return;
       if (hasCachedPriceAnalysis) {
+        setAiAnalysis((current) => {
+          const lastKnown = current || { ...cachedAnalysis, _cacheKey: cacheKey, _cached: true };
+          return { ...lastKnown, _stale: true, _refreshFailed: true };
+        });
         setAiAnalysisError(`Showing the last successful analysis. ${getAiErrorMessage(err.category, err.message)}`);
         return;
       }
       setAiAnalysisError(getAiErrorMessage(err.category, err.message));
     } finally {
-      setAiAnalysisLoading(false);
+      if (aiAbortController.current === controller) setAiAnalysisLoading(false);
     }
   };
 
@@ -678,47 +698,59 @@ export default function AnalyticsReportsScreen() {
   const vaccinationSummary = useMemo(() => getVaccinationSummary(), [filteredVaccinationRecords]);
   useEffect(() => {
     expenseAiAbortController.current?.abort();
-    const totalRecordedExpenses = Number.isFinite(Number(financial?.recordedExpenses))
-      ? Number(financial.recordedExpenses)
-      : filteredExpenses.reduce((sum, expense) => sum + Number(expense.amount), 0);
+    const selectedBatchRow = selectedBatch === 'All Batches'
+      ? null
+      : batches.find((row) => row.batch_code === selectedBatch);
+    const scopeKey = `${dateRange}:${selectedBatch}`;
+    if (selectedBatch !== 'All Batches' && !selectedBatchRow) {
+      expenseAiRequestRef.current = null;
+      setExpenseAiRequest(null);
+      setExpenseAiAnalysis((current) => current?._scopeKey === scopeKey ? current : null);
+      setExpenseAiError(null);
+      setExpenseAiLoading(false);
+      return undefined;
+    }
+
     const recordCount = Number.isSafeInteger(financial?.expenseCount)
       ? financial.expenseCount
       : filteredExpenses.length;
     if (recordCount === 0 || expenseBreakdown.length === 0) {
+      expenseAiRequestRef.current = null;
       setExpenseAiRequest(null);
       setExpenseAiAnalysis(null);
       setExpenseAiError(null);
       setExpenseAiLoading(false);
       return undefined;
     }
-    const breakdown = expenseBreakdown.map(({ name, value }) => ({
-      name,
-      amount: value,
-      percentage: totalRecordedExpenses > 0 ? Math.round((value / totalRecordedExpenses) * 100) : 0,
-    }));
-    const summary = {
-      dateRange,
-      selectedBatch,
-      totalRecordedExpenses: Math.round(totalRecordedExpenses * 100) / 100,
-      breakdown,
-      recordCount,
-    };
-    const cacheKey = `expense-ai-analysis-v6:${getUserCacheKey()}:${dateRange}:${selectedBatch}:${summary.totalRecordedExpenses}:${summary.recordCount}:${JSON.stringify(breakdown)}`;
-    setExpenseAiRequest({ summary, cacheKey });
+
+    const query = new URLSearchParams(getReportDateQuery(dateRange));
+    const requestBody = { from: query.get('from'), to: query.get('to') };
+    if (selectedBatchRow?.id) requestBody.batch_id = selectedBatchRow.id;
+    const sourceRecords = Array.isArray(financial?.expenseRecords) ? financial.expenseRecords : filteredExpenses;
+    const cacheKey = `expense-ai-analysis-v7:${getUserCacheKey()}:${hashAnalysisInputs({
+      request: requestBody,
+      expenses: sourceRecords.map(({ id, expense_type, amount, expense_date }) => ({ id, expense_type, amount, expense_date })),
+    })}`;
+    const nextRequest = { body: requestBody, cacheKey, scopeKey };
+    expenseAiRequestRef.current = nextRequest;
+    setExpenseAiRequest(nextRequest);
     const cached = readCache(cacheKey, Number.POSITIVE_INFINITY);
-    if (cached?.success === true) {
-      setExpenseAiAnalysis(cached);
-      setExpenseAiError(null);
-    } else {
-      setExpenseAiAnalysis(null);
-    }
+    setExpenseAiAnalysis((current) => {
+      if (cached?.success === true && cached.available !== false) {
+        return { ...cached, _cacheKey: cacheKey, _scopeKey: scopeKey, _cached: true, _stale: false };
+      }
+      if (current?._scopeKey !== scopeKey) return null;
+      return { ...current, _stale: current._cacheKey !== cacheKey };
+    });
     setExpenseAiError(null);
     setExpenseAiLoading(false);
     return undefined;
-  }, [financial, filteredExpenses, expenseBreakdown, dateRange, selectedBatch]);
+  }, [financial, filteredExpenses, expenseBreakdown, dateRange, selectedBatch, batches]);
 
   const generateExpenseAiAnalysis = async () => {
-    if (!expenseAiRequest) return;
+    const request = expenseAiRequest;
+    if (!request || expenseAiLock.current) return;
+    expenseAiLock.current = true;
     setExpenseAiLoading(true);
     setExpenseAiError(null);
     expenseAiAbortController.current?.abort();
@@ -729,26 +761,36 @@ export default function AnalyticsReportsScreen() {
         method: 'POST',
         headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
         cache: 'no-store',
-        body: JSON.stringify({ summary: expenseAiRequest.summary, cache_scope: `${dateRange}:${selectedBatch}` }),
+        body: JSON.stringify(request.body),
         signal: controller.signal,
       });
       const json = await response.json();
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || expenseAiRequestRef.current?.cacheKey !== request.cacheKey) return;
       if (!response.ok || !json.success) {
         const error = new Error(getAiErrorMessage(json.errorCategory, json.message));
         error.category = json.errorCategory;
         throw error;
       }
-      setExpenseAiAnalysis(json);
+      if (json.available === false) {
+        setExpenseAiAnalysis(null);
+        setExpenseAiError(null);
+        return;
+      }
+      const result = { ...json, _cacheKey: request.cacheKey, _scopeKey: request.scopeKey, _cached: false, _stale: false };
+      setExpenseAiAnalysis(result);
       setExpenseAiError(json.cacheMetadata?.error
         ? getAiErrorMessage(json.cacheMetadata.error.category, json.cacheMetadata.error.message)
         : null);
-      writeCache(expenseAiRequest.cacheKey, json);
+      writeCache(request.cacheKey, json);
     } catch (err) {
       if (err.name === 'AbortError' || controller.signal.aborted) return;
       setExpenseAiError(getAiErrorMessage(err.category, err.message));
+      setExpenseAiAnalysis((current) => current?._scopeKey === request.scopeKey
+        ? { ...current, _stale: current._cacheKey !== request.cacheKey, _refreshFailed: true }
+        : null);
     } finally {
       if (expenseAiAbortController.current === controller) setExpenseAiLoading(false);
+      expenseAiLock.current = false;
     }
   };
 
@@ -1317,6 +1359,7 @@ export default function AnalyticsReportsScreen() {
             {marketRefreshError && <div className="mt-2 text-xs text-red-600">{marketRefreshError}</div>}
             {aiAnalysisError && <div className="mt-2 text-xs text-red-600">{aiAnalysisError}</div>}
             {aiAnalysis?.generatedAt && <div className="mt-2 text-[10px] text-gray-500">Last successful analysis: {new Date(aiAnalysis.generatedAt).toLocaleString()}</div>}
+            {aiAnalysis && (aiAnalysis._stale || aiAnalysis._cached || aiAnalysis._refreshFailed) && <p className="mt-1 text-[10px] text-amber-700">Showing a cached or older analysis; current source records could not be verified.</p>}
             {aiAnalysis && (
               <div className="mt-4 rounded-[1.5rem] border border-[#ffd1df] bg-white/90 p-5 shadow-[0_12px_28px_rgba(255, 47, 114, 0.12)]">
                 <div className="mb-4 flex items-center justify-between gap-3">
@@ -1342,7 +1385,7 @@ export default function AnalyticsReportsScreen() {
                   )}
                 </div>
                 {aiAnalysis.sources?.length > 0 && (
-                  <p className="mt-3 text-[10px] text-gray-500">Additional web sources checked: {aiAnalysis.sources.length}</p>
+                  <p className="mt-3 text-[10px] text-gray-500">Verified official records cited: {aiAnalysis.sources.length}</p>
                 )}
               </div>
             )}
@@ -1682,6 +1725,7 @@ export default function AnalyticsReportsScreen() {
               {expenseAiLoading && <p className="text-sm text-[#555B6E]">Analyzing recorded expense categories...</p>}
               {expenseAiError && <p className="text-xs text-red-700">{expenseAiError}</p>}
               {expenseAiAnalysis?.generatedAt && <p className="mb-2 text-[10px] text-gray-500">Last successful analysis: {new Date(expenseAiAnalysis.generatedAt).toLocaleString()}</p>}
+              {expenseAiAnalysis && (expenseAiAnalysis._stale || expenseAiAnalysis._cached || expenseAiAnalysis._refreshFailed) && <p className="mb-2 text-[10px] text-amber-700">Showing a cached or older analysis; it has not been updated for the current refresh.</p>}
               {!expenseAiLoading && expenseAiAnalysis && (
                 <>
                   <p className="text-left text-sm leading-6 text-[#252838]">{expenseAiAnalysis.analysis}</p>
