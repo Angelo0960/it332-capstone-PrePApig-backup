@@ -3,12 +3,12 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Plus, Trash2, Pencil, X, CircleDollarSign, Eye } from 'lucide-react';
 import backgroundImage from '../../src/assets/Gemini_Generated_Image_o4e5bbo4e5bbo4e5.webp';
 import BottomNav from '../components/BottomNav';
+import PigWeightHistoryTable from '../components/PigWeightHistoryTable.js';
 // ─── IMPORT FROM CENTRAL api.js ───────────────────────────────
 import { API_BASE, getAuthHeaders } from '../api.js';
 import { getUserCacheKey } from '../utils/cache.js';
 import { buildBatchDisplayNames } from '../utils/batchNames.js';
 import { shouldDisplayRecordNote } from '../utils/recordNotes.js';
-import { getPigWeightHistoryRows } from '../utils/pigWeightHistory.js';
 import { useConfirmation } from '../components/ConfirmationDialog.jsx';
 // ────────────────────────────────────────────────────────────────
 
@@ -225,7 +225,6 @@ export default function BatchPigsScreen() {
 
   const totalWeight = pigs.reduce((sum, p) => sum + p.weight, 0);
   const avgWeight = pigs.length > 0 ? totalWeight / pigs.length : 0;
-  const historyRows = historyPig ? getPigWeightHistoryRows(historyPig) : [];
 
   const handleSellBatch = async () => {
     const revenue = Number(saleForm.revenue);
@@ -516,7 +515,7 @@ export default function BatchPigsScreen() {
             <div className="flex items-center justify-between p-5 border-b border-gray-200">
               <div>
                 <h2 id="pig-history-title" className="text-lg font-bold text-gray-900">Weight history</h2>
-                <p className="text-sm text-gray-600">Pig · {historyPig.weight} kg current</p>
+                <p className="text-sm text-gray-600">Pig ID {historyPig.id} · {historyPig.weight} kg current</p>
               </div>
               <button
                 type="button"
@@ -528,30 +527,7 @@ export default function BatchPigsScreen() {
               </button>
             </div>
             <div className="p-5">
-              {historyPig.weight_history_available === false ? (
-                <p className="text-sm text-amber-800">Weight history is not configured yet. Apply the pig weight-history database migrations to enable it.</p>
-              ) : historyRows.length === 0 ? (
-                <p className="text-sm text-gray-600">No recorded weigh-ins yet. A current weight is not shown as historical data.</p>
-              ) : (
-                <ol className="space-y-3">
-                  {historyRows.map((row) => (
-                    <li key={row.recordId} className="rounded-xl border border-gray-200 bg-white p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <p className="font-semibold text-gray-900">{row.recordedWeight.toFixed(2)} kg</p>
-                          <p className="text-xs text-gray-600">{row.weighInDate || 'Date unavailable'}{row.ageDays === null ? '' : ` · ${row.ageDays} days old`}</p>
-                          {row.isBaseline && <p className="mt-1 text-xs font-medium text-amber-800">{row.baselineLabel}</p>}
-                        </div>
-                        {row.changeKg !== null && (
-                          <span className={`text-sm font-semibold ${row.changeKg >= 0 ? 'text-green-700' : 'text-red-700'}`}>
-                            {row.changeKg > 0 ? '+' : ''}{row.changeKg.toFixed(2)} kg
-                          </span>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              )}
+              <PigWeightHistoryTable pig={historyPig} />
             </div>
           </section>
         </div>
