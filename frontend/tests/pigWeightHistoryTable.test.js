@@ -19,14 +19,15 @@ test('renders the selected pig weigh-ins newest-first in an accessible table', (
 
   assert.match(markup, /<table\b/);
   assert.match(markup, /Weight history for pig pig-17/);
-  for (const heading of ['Weigh-in date', 'Age', 'Weight', 'Change', 'Record type']) {
+  for (const heading of ['Weigh-in date', 'Age', 'Weight', 'Change']) {
     assert.match(markup, new RegExp(`<th[^>]*>${heading}</th>`));
   }
+  assert.doesNotMatch(markup, /<th[^>]*>Record type<\/th>/);
+  assert.doesNotMatch(markup, /Batch start weight baseline|Baseline snapshot|Recorded weigh-in/);
   assert.ok(markup.indexOf('2026-11-20') < markup.indexOf('2026-11-01'));
   assert.match(markup, /25\.00 kg/);
   assert.match(markup, /32\.50 kg/);
   assert.match(markup, /\+7\.50 kg/);
-  assert.match(markup, /Batch start weight baseline/);
 });
 
 test('shows the newest ten weigh-ins first with pagination controls', () => {

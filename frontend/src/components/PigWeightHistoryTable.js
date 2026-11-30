@@ -1,7 +1,7 @@
 import { createElement as h, useState } from 'react';
 import { getPigWeightHistoryRows, paginatePigWeightHistoryRows } from '../utils/pigWeightHistory.js';
 
-const columns = ['Weigh-in date', 'Age', 'Weight', 'Change', 'Record type'];
+const columns = ['Weigh-in date', 'Age', 'Weight', 'Change'];
 const PAGE_SIZE = 10;
 
 const HistoryMessage = ({ children, tone = 'default' }) => h('p', {
@@ -27,7 +27,7 @@ export default function PigWeightHistoryTable({ pig }) {
     [
       h('table', { className: 'w-full table-fixed text-left text-xs sm:text-sm', key: 'table' }, [
       h('caption', { className: 'sr-only', key: 'caption' }, `Weight history for pig ${pig?.id || 'unknown'}`),
-      h('colgroup', { key: 'columns' }, ['24%', '13%', '16%', '16%', '31%'].map((width, index) => h('col', {
+      h('colgroup', { key: 'columns' }, ['30%', '15%', '25%', '30%'].map((width, index) => h('col', {
         style: { width },
         key: index,
       }))),
@@ -46,13 +46,11 @@ export default function PigWeightHistoryTable({ pig }) {
           ? '—'
           : `${row.changeKg > 0 ? '+' : ''}${row.changeKg.toFixed(2)} kg`;
         const ageText = row.ageDays === null || !Number.isFinite(row.ageDays) ? '—' : `${row.ageDays} days`;
-        const recordType = row.isBaseline ? row.baselineLabel || 'Baseline snapshot' : 'Recorded weigh-in';
         return h('tr', { key: row.recordId }, [
           h('td', { className: 'break-words px-1 py-2 text-gray-700 sm:px-3 sm:py-3', key: 'date' }, row.weighInDate || 'Date unavailable'),
           h('td', { className: 'break-words px-1 py-2 text-gray-700 sm:px-3 sm:py-3', key: 'age' }, ageText),
           h('td', { className: 'break-words px-1 py-2 font-semibold text-gray-900 sm:px-3 sm:py-3', key: 'weight' }, `${row.recordedWeight.toFixed(2)} kg`),
           h('td', { className: `break-words px-1 py-2 font-semibold ${changeClass} sm:px-3 sm:py-3`, key: 'change' }, changeText),
-          h('td', { className: 'break-words px-1 py-2 text-gray-700 sm:px-3 sm:py-3', key: 'type' }, recordType),
         ]);
       })),
       ]),
