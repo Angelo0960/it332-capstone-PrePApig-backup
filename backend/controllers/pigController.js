@@ -429,7 +429,7 @@ export const getPigsByBatch = async (req, res) => {
                 const pigIds = pigRows.map((pig) => pig.id);
                 weightHistory = await collectPages(() => supabase
                     .from('pig_weight_history')
-                    .select('id,pig_id,weigh_in_date,age_days,recorded_weight,is_baseline,baseline_source,created_at')
+                    .select('id,pig_id,weigh_in_date,age_days,recorded_weight,is_baseline,baseline_source,record_source,created_at')
                     .eq('owner_id', req.user.id)
                     .in('pig_id', pigIds)
                     .order('weigh_in_date', { ascending: false })

@@ -30,6 +30,22 @@ test('renders the selected pig weigh-ins newest-first in an accessible table', (
   assert.match(markup, /\+7\.50 kg/);
 });
 
+test('identifies feed-calculated weight rows without adding a record-type column', () => {
+  const markup = render({
+    id: 'pig-22',
+    weight_history: [
+      { id: 'feed-usage', weigh_in_date: '2026-11-25', age_days: 143, recorded_weight: 31, record_source: 'feed_calculated' },
+      { id: 'baseline', weigh_in_date: '2026-11-20', age_days: 138, recorded_weight: 30, is_baseline: true, baseline_source: 'batch_start' },
+    ],
+  });
+
+  assert.match(markup, /31\.00 kg/);
+  assert.match(markup, /\+1\.00 kg/);
+  assert.match(markup, /title="Estimated from recorded feed usage; not a physical weigh-in\."/);
+  assert.match(markup, /aria-label="31\.00 kg, estimated from recorded feed usage; not a physical weigh-in\."/);
+  assert.doesNotMatch(markup, /<th[^>]*>Record type<\/th>/);
+});
+
 test('shows the newest ten weigh-ins first with pagination controls', () => {
   const weightHistory = Array.from({ length: 12 }, (_, index) => {
     const day = String(index + 1).padStart(2, '0');

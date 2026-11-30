@@ -46,10 +46,20 @@ export default function PigWeightHistoryTable({ pig }) {
           ? '—'
           : `${row.changeKg > 0 ? '+' : ''}${row.changeKg.toFixed(2)} kg`;
         const ageText = row.ageDays === null || !Number.isFinite(row.ageDays) ? '—' : `${row.ageDays} days`;
+        const feedCalculatedNote = row.recordSource === 'feed_calculated'
+          ? 'Estimated from recorded feed usage; not a physical weigh-in.'
+          : null;
         return h('tr', { key: row.recordId }, [
           h('td', { className: 'break-words px-1 py-2 text-gray-700 sm:px-3 sm:py-3', key: 'date' }, row.weighInDate || 'Date unavailable'),
           h('td', { className: 'break-words px-1 py-2 text-gray-700 sm:px-3 sm:py-3', key: 'age' }, ageText),
-          h('td', { className: 'break-words px-1 py-2 font-semibold text-gray-900 sm:px-3 sm:py-3', key: 'weight' }, `${row.recordedWeight.toFixed(2)} kg`),
+          h('td', {
+            className: 'break-words px-1 py-2 font-semibold text-gray-900 sm:px-3 sm:py-3',
+            title: feedCalculatedNote || undefined,
+            'aria-label': feedCalculatedNote
+              ? `${row.recordedWeight.toFixed(2)} kg, estimated from recorded feed usage; not a physical weigh-in.`
+              : undefined,
+            key: 'weight',
+          }, `${row.recordedWeight.toFixed(2)} kg`),
           h('td', { className: `break-words px-1 py-2 font-semibold ${changeClass} sm:px-3 sm:py-3`, key: 'change' }, changeText),
         ]);
       })),

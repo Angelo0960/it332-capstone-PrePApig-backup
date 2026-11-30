@@ -19,6 +19,7 @@ export const getPigWeightHistoryRows = (pig) => {
       weighInDate: dateOnly(record.weigh_in_date),
       ageDays: record.age_days == null ? null : Number(record.age_days),
       recordedWeight,
+      recordSource: record.record_source || null,
       changeKg: previousWeight === null || !Number.isFinite(previousWeight)
         ? null
         : Number((recordedWeight - previousWeight).toFixed(2)),
