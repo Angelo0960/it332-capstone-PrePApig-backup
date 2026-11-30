@@ -17,17 +17,21 @@ export default function PigWeightHistoryTable({ pig }) {
     return h(HistoryMessage, null, 'No recorded weigh-ins yet. A current weight is not shown as historical data.');
   }
 
-  return h('div', { className: 'overflow-x-auto rounded-xl border border-gray-200 bg-white' },
-    h('table', { className: 'min-w-[620px] w-full text-left text-sm' }, [
+  return h('div', { className: 'w-full overflow-hidden rounded-xl border border-gray-200 bg-white' },
+    h('table', { className: 'w-full table-fixed text-left text-xs sm:text-sm' }, [
       h('caption', { className: 'sr-only', key: 'caption' }, `Weight history for pig ${pig?.id || 'unknown'}`),
-      h('thead', { className: 'bg-gray-50 text-xs uppercase tracking-wide text-gray-600', key: 'head' },
+      h('colgroup', { key: 'columns' }, ['24%', '13%', '16%', '16%', '31%'].map((width, index) => h('col', {
+        style: { width },
+        key: index,
+      }))),
+      h('thead', { className: 'bg-gray-50 text-[9px] uppercase leading-tight tracking-wide text-gray-600 sm:text-xs', key: 'head' },
         h('tr', null, columns.map((column) => h('th', {
           scope: 'col',
-          className: 'px-3 py-3 font-semibold',
+          className: 'break-words px-1 py-2 font-semibold sm:px-3 sm:py-3',
           key: column,
         }, column))),
       ),
-      h('tbody', { className: 'divide-y divide-gray-100', key: 'body' }, rows.map((row) => {
+      h('tbody', { className: 'divide-y divide-gray-100 text-[10px] leading-snug sm:text-sm', key: 'body' }, rows.map((row) => {
         const changeClass = row.changeKg === null
           ? 'text-gray-500'
           : row.changeKg >= 0 ? 'text-green-700' : 'text-red-700';
@@ -37,11 +41,11 @@ export default function PigWeightHistoryTable({ pig }) {
         const ageText = row.ageDays === null || !Number.isFinite(row.ageDays) ? '—' : `${row.ageDays} days`;
         const recordType = row.isBaseline ? row.baselineLabel || 'Baseline snapshot' : 'Recorded weigh-in';
         return h('tr', { key: row.recordId }, [
-          h('td', { className: 'whitespace-nowrap px-3 py-3 text-gray-700', key: 'date' }, row.weighInDate || 'Date unavailable'),
-          h('td', { className: 'whitespace-nowrap px-3 py-3 text-gray-700', key: 'age' }, ageText),
-          h('td', { className: 'whitespace-nowrap px-3 py-3 font-semibold text-gray-900', key: 'weight' }, `${row.recordedWeight.toFixed(2)} kg`),
-          h('td', { className: `whitespace-nowrap px-3 py-3 font-semibold ${changeClass}`, key: 'change' }, changeText),
-          h('td', { className: 'px-3 py-3 text-gray-700', key: 'type' }, recordType),
+          h('td', { className: 'break-words px-1 py-2 text-gray-700 sm:px-3 sm:py-3', key: 'date' }, row.weighInDate || 'Date unavailable'),
+          h('td', { className: 'break-words px-1 py-2 text-gray-700 sm:px-3 sm:py-3', key: 'age' }, ageText),
+          h('td', { className: 'break-words px-1 py-2 font-semibold text-gray-900 sm:px-3 sm:py-3', key: 'weight' }, `${row.recordedWeight.toFixed(2)} kg`),
+          h('td', { className: `break-words px-1 py-2 font-semibold ${changeClass} sm:px-3 sm:py-3`, key: 'change' }, changeText),
+          h('td', { className: 'break-words px-1 py-2 text-gray-700 sm:px-3 sm:py-3', key: 'type' }, recordType),
         ]);
       })),
     ]),

@@ -650,6 +650,11 @@ textarea {
   padding-bottom: max(1rem, env(safe-area-inset-bottom));
 }
 
+.responsive-modal.responsive-modal-wide {
+  width: min(100%, 72rem);
+  max-width: 72rem;
+}
+
 .responsive-modal {
   width: min(100%, 32rem);
   max-height: calc(100dvh - 2rem);

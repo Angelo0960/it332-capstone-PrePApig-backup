@@ -510,9 +510,9 @@ export default function BatchPigsScreen() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="pig-history-title"
-            className="responsive-modal bg-white/95 backdrop-blur-xl border border-white/60 rounded-3xl shadow-2xl w-full max-w-lg max-h-[85vh] overflow-y-auto"
+            className="responsive-modal responsive-modal-wide bg-white/95 backdrop-blur-xl border border-white/60 rounded-3xl shadow-2xl w-full max-h-[85vh] overflow-y-auto"
           >
-            <div className="flex items-center justify-between p-5 border-b border-gray-200">
+            <div className="flex items-center justify-between p-4 sm:p-5 border-b border-gray-200">
               <div>
                 <h2 id="pig-history-title" className="text-lg font-bold text-gray-900">Weight history</h2>
                 <p className="text-sm text-gray-600">Pig ID {historyPig.id} · {historyPig.weight} kg current</p>
@@ -526,7 +526,7 @@ export default function BatchPigsScreen() {
                 <X className="w-4 h-4 text-gray-700" />
               </button>
             </div>
-            <div className="p-5">
+            <div className="p-3 sm:p-5">
               <PigWeightHistoryTable pig={historyPig} />
             </div>
           </section>

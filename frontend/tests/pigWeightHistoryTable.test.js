@@ -28,6 +28,18 @@ test('renders the selected pig weigh-ins as an accessible chronological table', 
   assert.match(markup, /Batch start weight baseline/);
 });
 
+test('fills the available width without forcing horizontal scrolling', () => {
+  const markup = render({
+    id: 'pig-20',
+    weight_history: [{ id: 'record-1', weigh_in_date: '2026-11-25', recorded_weight: 30, age_days: 140 }],
+  });
+
+  assert.match(markup, /class="[^"]*w-full[^"]*table-fixed/);
+  assert.match(markup, /break-words/);
+  assert.doesNotMatch(markup, /overflow-x-auto|min-w-\[/);
+  assert.doesNotMatch(markup, /whitespace-nowrap/);
+});
+
 test('keeps the no-history state distinct from the current weight snapshot', () => {
   const markup = render({ id: 'pig-18', weight: 41.2 });
 
