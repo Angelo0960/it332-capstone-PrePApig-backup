@@ -1,14 +1,16 @@
-import { createElement as h } from 'react';
-import { getPigWeightHistoryRows } from '../utils/pigWeightHistory.js';
+import { createElement as h, useState } from 'react';
+import { getPigWeightHistoryRows, paginatePigWeightHistoryRows } from '../utils/pigWeightHistory.js';
 
 const columns = ['Weigh-in date', 'Age', 'Weight', 'Change', 'Record type'];
+const PAGE_SIZE = 10;
 
 const HistoryMessage = ({ children, tone = 'default' }) => h('p', {
   className: `text-sm ${tone === 'warning' ? 'text-amber-800' : 'text-gray-600'}`,
 }, children);
 
 export default function PigWeightHistoryTable({ pig }) {
-  const rows = getPigWeightHistoryRows(pig);
+  const [pageState, setPageState] = useState({ pigId: pig?.id, page: 1 });
+  const rows = getPigWeightHistoryRows(pig).reverse();
 
   if (pig?.weight_history_available === false) {
     return h(HistoryMessage, { tone: 'warning' }, 'Weight history is not configured yet. Apply the pig weight-history database migrations to enable it.');
@@ -17,8 +19,13 @@ export default function PigWeightHistoryTable({ pig }) {
     return h(HistoryMessage, null, 'No recorded weigh-ins yet. A current weight is not shown as historical data.');
   }
 
+  const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const requestedPage = pageState.pigId === pig?.id ? pageState.page : 1;
+  const historyPage = paginatePigWeightHistoryRows(rows, Math.min(requestedPage, pageCount), PAGE_SIZE);
+
   return h('div', { className: 'w-full overflow-hidden rounded-xl border border-gray-200 bg-white' },
-    h('table', { className: 'w-full table-fixed text-left text-xs sm:text-sm' }, [
+    [
+      h('table', { className: 'w-full table-fixed text-left text-xs sm:text-sm', key: 'table' }, [
       h('caption', { className: 'sr-only', key: 'caption' }, `Weight history for pig ${pig?.id || 'unknown'}`),
       h('colgroup', { key: 'columns' }, ['24%', '13%', '16%', '16%', '31%'].map((width, index) => h('col', {
         style: { width },
@@ -31,7 +38,7 @@ export default function PigWeightHistoryTable({ pig }) {
           key: column,
         }, column))),
       ),
-      h('tbody', { className: 'divide-y divide-gray-100 text-[10px] leading-snug sm:text-sm', key: 'body' }, rows.map((row) => {
+      h('tbody', { className: 'divide-y divide-gray-100 text-[10px] leading-snug sm:text-sm', key: 'body' }, historyPage.rows.map((row) => {
         const changeClass = row.changeKg === null
           ? 'text-gray-500'
           : row.changeKg >= 0 ? 'text-green-700' : 'text-red-700';
@@ -48,6 +55,34 @@ export default function PigWeightHistoryTable({ pig }) {
           h('td', { className: 'break-words px-1 py-2 text-gray-700 sm:px-3 sm:py-3', key: 'type' }, recordType),
         ]);
       })),
-    ]),
+      ]),
+      h('nav', {
+        'aria-label': 'Weight history pages',
+        className: 'flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 px-3 py-2 text-xs text-gray-600',
+        key: 'pagination',
+      }, [
+        h('p', { className: 'm-0', 'aria-live': 'polite', key: 'summary' }, [
+          `Showing ${historyPage.startIndex + 1}–${historyPage.startIndex + historyPage.rows.length} of ${historyPage.total} weigh-ins · Page ${historyPage.page} of ${historyPage.pageCount}`,
+        ]),
+        h('div', { className: 'flex items-center gap-2', key: 'controls' }, [
+          h('button', {
+            type: 'button',
+            'aria-label': 'Previous page',
+            className: 'rounded border border-gray-300 px-2 py-1 font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50',
+            disabled: historyPage.page === 1,
+            onClick: () => setPageState({ pigId: pig?.id, page: historyPage.page - 1 }),
+            key: 'previous',
+          }, 'Previous'),
+          h('button', {
+            type: 'button',
+            'aria-label': 'Next page',
+            className: 'rounded border border-gray-300 px-2 py-1 font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50',
+            disabled: historyPage.page === historyPage.pageCount,
+            onClick: () => setPageState({ pigId: pig?.id, page: historyPage.page + 1 }),
+            key: 'next',
+          }, 'Next'),
+        ]),
+      ]),
+    ],
   );
 }

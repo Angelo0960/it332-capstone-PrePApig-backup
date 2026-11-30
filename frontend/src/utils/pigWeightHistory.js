@@ -31,3 +31,20 @@ export const getPigWeightHistoryRows = (pig) => {
     }];
   });
 };
+
+export const paginatePigWeightHistoryRows = (rows, requestedPage = 1, pageSize = 10) => {
+  const records = Array.isArray(rows) ? rows : [];
+  const safePageSize = Number.isInteger(pageSize) && pageSize > 0 ? pageSize : 10;
+  const pageCount = Math.max(1, Math.ceil(records.length / safePageSize));
+  const safeRequestedPage = Number.isInteger(requestedPage) ? requestedPage : 1;
+  const page = Math.max(1, Math.min(safeRequestedPage, pageCount));
+  const startIndex = (page - 1) * safePageSize;
+
+  return {
+    rows: records.slice(startIndex, startIndex + safePageSize),
+    page,
+    pageCount,
+    startIndex,
+    total: records.length,
+  };
+};

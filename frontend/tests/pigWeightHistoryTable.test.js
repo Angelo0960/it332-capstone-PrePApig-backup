@@ -3,10 +3,11 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import PigWeightHistoryTable from '../src/components/PigWeightHistoryTable.js';
+import * as pigWeightHistory from '../src/utils/pigWeightHistory.js';
 
 const render = (pig) => renderToStaticMarkup(createElement(PigWeightHistoryTable, { pig }));
 
-test('renders the selected pig weigh-ins as an accessible chronological table', () => {
+test('renders the selected pig weigh-ins newest-first in an accessible table', () => {
   const markup = render({
     id: 'pig-17',
     weight: 32.5,
@@ -21,11 +22,50 @@ test('renders the selected pig weigh-ins as an accessible chronological table', 
   for (const heading of ['Weigh-in date', 'Age', 'Weight', 'Change', 'Record type']) {
     assert.match(markup, new RegExp(`<th[^>]*>${heading}</th>`));
   }
-  assert.ok(markup.indexOf('2026-11-01') < markup.indexOf('2026-11-20'));
+  assert.ok(markup.indexOf('2026-11-20') < markup.indexOf('2026-11-01'));
   assert.match(markup, /25\.00 kg/);
   assert.match(markup, /32\.50 kg/);
   assert.match(markup, /\+7\.50 kg/);
   assert.match(markup, /Batch start weight baseline/);
+});
+
+test('shows the newest ten weigh-ins first with pagination controls', () => {
+  const weightHistory = Array.from({ length: 12 }, (_, index) => {
+    const day = String(index + 1).padStart(2, '0');
+    return {
+      id: `record-${day}`,
+      weigh_in_date: `2026-11-${day}`,
+      age_days: 100 + index,
+      recorded_weight: 20 + index,
+    };
+  });
+  const markup = render({ id: 'pig-21', weight_history: weightHistory });
+
+  assert.match(markup, /Showing 1–10 of 12 weigh-ins/);
+  assert.match(markup, /Page 1 of 2/);
+  assert.ok(markup.indexOf('2026-11-12') < markup.indexOf('2026-11-03'));
+  assert.doesNotMatch(markup, /2026-11-02|2026-11-01/);
+  assert.match(markup, /Previous page[^>]*disabled/);
+  assert.match(markup, /Next page/);
+});
+
+test('paginates already newest-first rows and clamps the requested page', () => {
+  const paginate = pigWeightHistory.paginatePigWeightHistoryRows;
+  assert.equal(typeof paginate, 'function');
+
+  const rows = Array.from({ length: 12 }, (_, index) => ({ id: `record-${12 - index}` }));
+  const firstPage = paginate(rows, 1, 10);
+  const secondPage = paginate(rows, 2, 10);
+  const clampedPage = paginate(rows, 99, 10);
+
+  assert.deepEqual(firstPage.rows.map((row) => row.id), [
+    'record-12', 'record-11', 'record-10', 'record-9', 'record-8',
+    'record-7', 'record-6', 'record-5', 'record-4', 'record-3',
+  ]);
+  assert.deepEqual(secondPage.rows.map((row) => row.id), ['record-2', 'record-1']);
+  assert.equal(secondPage.page, 2);
+  assert.equal(secondPage.pageCount, 2);
+  assert.equal(clampedPage.page, 2);
 });
 
 test('fills the available width without forcing horizontal scrolling', () => {
