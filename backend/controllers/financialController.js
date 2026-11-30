@@ -1,4 +1,5 @@
 
+import { loadFinancialCostRecords } from '../services/financialAggregationService.js';
 import {
     buildFinancialSnapshotRecord,
     calculateFinancialSummary,
@@ -45,9 +46,6 @@ export const createFinancialReportHandler = (storageOverride = null) => async (r
             return q;
         };
         const salesQuery = () => query('harvest_sales', 'id,sale_date,revenue,batch_id', 'sale_date');
-        const expensesQuery = () => query('expenses', 'id,expense_date,amount,batch_id,expense_type,description', 'expense_date');
-        const feedsQuery = () => query('feed_records', 'id,batch_id,quantity_kg,feeding_date,unit_price_at_usage', 'feeding_date');
-        const vaccinationsQuery = () => query('vaccination_records', 'id,batch_id,dosage,vaccination_date,price_per_dose_at_usage', 'vaccination_date');
         const batchesQuery = () => {
             let q = storage.from('pig_batches')
                 .select('id,pig_count,status,sale_price_per_kg')
@@ -57,22 +55,25 @@ export const createFinancialReportHandler = (storageOverride = null) => async (r
             return q;
         };
 
-        const [salesResult, expensesResult, feedsResult, vaccinationsResult, batchesResult] = await Promise.allSettled([
+        const [salesResult, costRecordsResult, batchesResult] = await Promise.allSettled([
             readAll(salesQuery),
-            readAll(expensesQuery),
-            readAll(feedsQuery),
-            readAll(vaccinationsQuery),
+            loadFinancialCostRecords({
+                storage,
+                ownerId: req.user.id,
+                from,
+                to,
+                batchId: batchId || null,
+                expenseFields: 'id,batch_id,expense_type,amount,expense_date,description',
+            }),
             readAll(batchesQuery),
         ]);
-        for (const result of [expensesResult, feedsResult, vaccinationsResult, batchesResult]) {
+        for (const result of [costRecordsResult, batchesResult]) {
             if (result.status === 'rejected') throw result.reason;
         }
         const salesAvailable = salesResult.status === 'fulfilled';
         const salesError = salesAvailable ? null : String(salesResult.reason?.message || 'harvest_sales query failed');
         const sales = salesAvailable ? salesResult.value : [];
-        const expenses = expensesResult.value;
-        const feeds = feedsResult.value;
-        const vaccinations = vaccinationsResult.value;
+        const { expenses, feedRecords: feeds, vaccinationRecords: vaccinations } = costRecordsResult.value;
         const batches = batchesResult.value;
         if (batchId && !batches.some((batch) => String(batch.id) === String(batchId))) {
             return res.status(404).json({ success: false, message: 'Batch not found' });
@@ -99,6 +100,7 @@ export const createFinancialReportHandler = (storageOverride = null) => async (r
             selectedPricePerKg,
             referencePricePerKg,
             priceSource,
+            costsAttributableToActivePigs: activeBatchIds.length > 0 && activeBatchIds.length === batches.length,
         });
         const snapshotRecord = buildFinancialSnapshotRecord({
             ownerId: req.user.id,
@@ -154,16 +156,16 @@ export const createFinancialReportHandler = (storageOverride = null) => async (r
             monthly: [...months.values()].sort((a, b) => a.month.localeCompare(b.month)).map((row) => ({ ...row, revenue: round(row.revenue), expenses: round(row.expenses), profit: salesAvailable ? round(row.revenue - row.expenses) : null })),
         } });
     } catch (error) {
-        const missingSnapshotTable = /financial_report_snapshots.*(does not exist|schema cache|could not find)/i
-            .test(String(error?.message || ''));
+        const snapshotSchemaFailure = /financial_report_snapshots/i.test(String(error?.message || ''))
+            && /does not exist|schema cache|could not find|column/i.test(String(error?.message || ''));
         console.error('Financial report failed', {
             code: error?.code || null,
             name: error?.name || 'Error',
         });
-        return res.status(missingSnapshotTable ? 503 : 500).json({
+        return res.status(snapshotSchemaFailure ? 503 : 500).json({
             success: false,
-            message: missingSnapshotTable
-                ? 'Financial summary storage is not configured. Run backend/config/migrations/20261129_financial_report_snapshots.sql in Supabase SQL Editor.'
+            message: snapshotSchemaFailure
+                ? 'Financial summary storage is not ready. Run backend/config/migrations/20261129_financial_report_snapshots.sql, then backend/config/migrations/20261130_financial_cost_breakdown.sql in Supabase SQL Editor.'
                 : 'Financial report could not be generated. Please try again.',
         });
     }

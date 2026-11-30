@@ -1,5 +1,7 @@
 import supabase from '../config/supabase.js';
 import { collectPages } from '../services/pagination.js';
+import { loadFinancialCostRecords } from '../services/financialAggregationService.js';
+import { calculateFinancialSummary } from '../services/financialSummaryService.js';
 import { validDate } from './salesController.js';
 import { generateProfitAnalysis } from '../services/profitAiService.js';
 import { logProfitAiDiagnostic, runProfitAiStage } from '../services/profitAnalysisDiagnostics.js';
@@ -68,7 +70,8 @@ const summarizeGrowth = (batch, pigs, now = new Date()) => {
   };
 };
 
-export const generateAiProfitAnalysis = async (req, res) => {
+export const createProfitAnalysisHandler = ({ storage = supabase, generateAnalysis = generateProfitAnalysis, now = () => new Date() } = {}) => {
+const generateAiProfitAnalysis = async (req, res) => {
   const requestStartedAt = Date.now();
   let currentStage = 'validate_request';
   logProfitAiDiagnostic({
@@ -96,21 +99,26 @@ export const generateAiProfitAnalysis = async (req, res) => {
     const batchQuery = (includeWeightHistory = true) => {
       const fields = 'id,batch_code,pig_count,breed,age_on_acquisition,start_weight,current_weight,sale_price_per_kg,date_acquired,status'
         + (includeWeightHistory ? ',weight_history' : '');
-      let query = supabase.from('pig_batches')
+      let query = storage.from('pig_batches')
         .select(fields)
         .eq('owner_id', req.user.id)
         .order('id');
       if (batchId) query = query.eq('id', batchId);
       return query;
     };
-    const pigQuery = () => {
-      let query = supabase.from('pigs').select('batch_id,weight,updated_at').eq('owner_id', req.user.id).order('id');
+    const salesQuery = () => {
+      let query = storage.from('harvest_sales')
+        .select('id,batch_id,sale_date,revenue,pig_count,total_weight_kg')
+        .eq('owner_id', req.user.id)
+        .gte('sale_date', from)
+        .lte('sale_date', to)
+        .order('sale_date').order('id');
       if (batchId) query = query.eq('batch_id', batchId);
       return query;
     };
-    const datedQuery = (table, fields, dateField) => {
-      let query = supabase.from(table).select(fields).eq('owner_id', req.user.id).gte(dateField, from).lte(dateField, to).order(dateField).order('id');
-      if (batchId) query = query.eq('batch_id', batchId);
+    const pigQuery = (activeBatchIds) => {
+      let query = storage.from('pigs').select('batch_id,weight,updated_at').eq('owner_id', req.user.id).order('id');
+      if (activeBatchIds.length) query = query.in('batch_id', activeBatchIds);
       return query;
     };
     let weightHistoryAvailable = true;
@@ -132,97 +140,147 @@ export const generateAiProfitAnalysis = async (req, res) => {
         run: () => collectPages(() => batchQuery(false)),
       });
     }
-    if (!batchId) batches = batches.filter((batch) => String(batch.status || '').trim().toLowerCase() === 'active');
-    const [pigs, expenses, feeds, vaccinations] = await Promise.all([
-      runProfitAiStage({ requestId: req.requestId, stage: 'load_pigs', run: () => collectPages(pigQuery) }),
-      runProfitAiStage({ requestId: req.requestId, stage: 'load_expenses', run: () => collectPages(() => datedQuery('expenses', 'id,batch_id,expense_type,amount,expense_date', 'expense_date')) }),
-      runProfitAiStage({ requestId: req.requestId, stage: 'load_feed_records', run: () => collectPages(() => datedQuery('feed_records', 'id,batch_id,quantity_kg,feeding_date,unit_price_at_usage', 'feeding_date')) }),
-      runProfitAiStage({ requestId: req.requestId, stage: 'load_vaccination_records', run: () => collectPages(() => datedQuery('vaccination_records', 'id,batch_id,dosage,vaccination_date,price_per_dose_at_usage', 'vaccination_date')) }),
+    const activeBatches = batches.filter((batch) => String(batch.status || '').trim().toLowerCase() === 'active');
+    const activeBatchIds = activeBatches.map((batch) => batch.id);
+    const [pigs, salesResult, costRecords] = await Promise.all([
+      runProfitAiStage({ requestId: req.requestId, stage: 'load_pigs', run: () => activeBatchIds.length ? collectPages(() => pigQuery(activeBatchIds)) : [] }),
+      Promise.resolve().then(() => collectPages(salesQuery)).then((data) => ({ data, error: null }), (error) => ({ data: [], error })),
+      runProfitAiStage({
+        requestId: req.requestId,
+        stage: 'load_financial_cost_records',
+        run: () => loadFinancialCostRecords({
+          storage,
+          ownerId: req.user.id,
+          from,
+          to,
+          batchId: batchId || null,
+          expenseFields: 'id,batch_id,expense_type,amount,expense_date,description',
+        }),
+      }),
     ]);
+    const salesAvailable = salesResult.error === null;
+    const sales = salesResult.data;
+    const { expenses, feedRecords: feeds, vaccinationRecords: vaccinations } = costRecords;
     currentStage = 'build_deterministic_analysis';
     if (!batches.length) {
-      return res.status(200).json({ success: true, available: false, message: 'No active batch records are available for this selection.', limitations: ['No active batch is available to estimate standing value or growth.'] });
+      return res.status(200).json({ success: true, available: false, message: 'No pig-batch records are available for this selection.', limitations: ['No pig batch is available for standing-value analysis.'] });
     }
 
-    const growth = batches.map((batch) => summarizeGrowth(batch, pigs, new Date()));
-    const valuation = batches.map((batch, index) => {
-      const row = growth[index];
-      const recordedPrice = numeric(batch.sale_price_per_kg) && Number(batch.sale_price_per_kg) > 0 ? Number(batch.sale_price_per_kg) : null;
-      const pricePerKg = selectedPrice ?? recordedPrice ?? referencePrice;
-      const valuationBasis = selectedPrice !== null ? 'selected local market price' : recordedPrice !== null ? 'recorded batch sale price' : referencePrice !== null ? 'Batangas provincial reference price' : null;
-      return {
-        batchCode: row.batchCode,
-        totalWeightKg: row.totalWeightKg,
-        pricePerKg: row.weightDataComplete && pricePerKg !== null ? round(pricePerKg) : null,
-        valuationBasis,
-        estimatedStandingValue: row.weightDataComplete && pricePerKg !== null ? round(row.totalWeightKg * pricePerKg) : null,
-      };
+    const requestDate = now();
+    const growth = activeBatches.map((batch) => summarizeGrowth(batch, pigs, requestDate));
+    const costsAttributableToActivePigs = activeBatches.length > 0
+      && activeBatches.length === batches.length;
+    const summary = calculateFinancialSummary({
+      sales,
+      salesAvailable,
+      expenses,
+      feedRecords: feeds,
+      vaccinationRecords: vaccinations,
+      batches,
+      pigs,
+      selectedPricePerKg: selectedPrice,
+      referencePricePerKg: referencePrice,
+      priceSource: selectedPrice !== null ? String(priceSource || 'user-selected local price').slice(0, 100) : null,
+      costsAttributableToActivePigs,
     });
-    const missingFeedCostCount = feeds.filter((row) => !numeric(row.unit_price_at_usage)).length;
-    const missingVaccineCostCount = vaccinations.filter((row) => {
-      const dosage = Number(row.dosage);
-      return !numeric(row.dosage) || !Number.isSafeInteger(dosage) || dosage <= 0 || !numeric(row.price_per_dose_at_usage) || Number(row.price_per_dose_at_usage) < 0;
-    }).length;
-    const feedUsageCostPhp = round(feeds.reduce((sum, row) => sum + (numeric(row.quantity_kg) && numeric(row.unit_price_at_usage) && Number(row.quantity_kg) >= 0 && Number(row.unit_price_at_usage) >= 0 ? Number(row.quantity_kg) * Number(row.unit_price_at_usage) : 0), 0));
-    const vaccineUsageCostPhp = missingVaccineCostCount === 0
-      ? round(vaccinations.reduce((sum, row) => sum + Number(row.dosage) * Number(row.price_per_dose_at_usage), 0))
-      : null;
-    const costRows = {
-      recordedExpensesPhp: round(expenses.reduce((sum, row) => sum + (numeric(row.amount) && Number(row.amount) >= 0 ? Number(row.amount) : 0), 0)),
-      feedUsageCostPhp,
-      vaccineUsageCostPhp,
+    const financialIndicators = {
+      actualRevenue: summary.actualRevenue,
+      recordedExpenses: summary.recordedExpenses,
+      inventoryPurchaseExpenditure: summary.inventoryPurchaseExpenditure,
+      operationalRecordedExpenses: summary.operationalRecordedExpenses,
+      pigAcquisitionCost: summary.pigAcquisitionCost,
+      feedUsageCost: summary.feedUsageCost,
+      vaccineUsageCost: summary.vaccineUsageCost,
+      totalRecordedCosts: summary.totalRecordedCosts,
+      recordedProfit: summary.recordedProfit,
+      recordedCashFlow: summary.recordedCashFlow,
+      standingWeightKg: summary.standingWeightKg,
+      activePigCount: summary.activePigCount,
+      soldPigCount: summary.soldPigCount,
+      pricePerKg: summary.pricePerKg,
+      standingValue: summary.standingValue,
+      standingValueLessCosts: summary.standingValueLessCosts,
+      standingValueMarginPct: summary.standingValueMarginPct,
+      costToStandingValuePct: summary.costToStandingValuePct,
+      standingValueToCostRatio: summary.standingValueToCostRatio,
+      feedCostContributionPct: summary.feedCostContributionPct,
+      vaccineCostContributionPct: summary.vaccineCostContributionPct,
+      otherCostContributionPct: summary.otherCostContributionPct,
+      expenseCategoryContributions: summary.expenseCategoryContributions,
+      costPerActivePigPhp: summary.costPerActivePigPhp,
+      costPerKgPhp: summary.costPerKgPhp,
+      periodCostRecoveryPricePerKg: summary.periodCostRecoveryPricePerKg,
+      realizedProfit: summary.realizedProfit,
+      realizedProfitMarginPct: summary.realizedProfitMarginPct,
+      realizedProfitAvailable: summary.realizedProfitAvailable,
+      valuationChangePerPhpPerKg: summary.valuationChangePerPhpPerKg,
+      marketPriceSensitivity: summary.marketPriceSensitivity,
+      expenseReductionScenarios: summary.expenseReductionScenarios,
+      historicalComparison: null,
     };
-    const totalRecordedCostsPhp = vaccineUsageCostPhp === null
-      ? null
-      : round(costRows.recordedExpensesPhp + costRows.feedUsageCostPhp + vaccineUsageCostPhp);
-    const allValuationsAvailable = valuation.every((row) => row.estimatedStandingValue !== null);
-    const estimatedStandingValuePhp = allValuationsAvailable ? round(valuation.reduce((sum, row) => sum + row.estimatedStandingValue, 0)) : null;
-    const estimatedStandingValueLessSelectedPeriodCostsPhp = estimatedStandingValuePhp === null || totalRecordedCostsPhp === null
-      ? null
-      : round(estimatedStandingValuePhp - totalRecordedCostsPhp);
     const limitations = [];
-    if (!weightHistoryAvailable) limitations.push('Stored weight-history snapshots are not available in the database; growth rates use the recorded batch start weight and the current individual-pig weights when those dates are consistent.');
-    if (growth.some((row) => !row.weightDataComplete)) limitations.push('At least one batch is missing a complete individual-pig weight total; its standing value and growth are unavailable.');
-    if (growth.some((row) => !row.growth)) limitations.push('Some batches do not have two dated weight points to calculate recent recorded growth.');
-    if (growth.some((row) => row.ageDays === null)) limitations.push('Some batches are missing acquisition date or age-at-acquisition data.');
-    if (growth.some((row) => row.growth?.previousSnapshotSource === 'auto_feed')) limitations.push('Some growth rates start from a feed-based calculated weight snapshot, not a direct physical weigh-in.');
-    if (!allValuationsAvailable) limitations.push('A selling-price basis is missing for at least one batch; combined standing value and estimated margin are unavailable.');
-    if (missingFeedCostCount) limitations.push(`${missingFeedCostCount} feed usage record(s) lack a transaction-time unit price and are excluded from calculated feed costs.`);
-    if (missingVaccineCostCount) limitations.push(`${missingVaccineCostCount} vaccination record(s) lack a valid positive whole-number dosage or a transaction-time price; vaccine costs and the total recorded-cost estimate are unavailable.`);
-    limitations.push('Manual expense entries and feed/vaccine usage costs are both included; possible overlap cannot be determined from the records.');
-    if (batchId) limitations.push('Unassigned expenses are excluded from a single-batch analysis because they cannot be reliably allocated to that batch.');
-    else limitations.push('All-batch expense totals cover farm records in the selected period, including expenses linked to batches that may no longer be active; standing value covers only active batches.');
-    if (batches.some((batch) => String(batch.status || '').toLowerCase() !== 'active')) limitations.push('The selected batch is not active; its current standing value may not represent unsold pigs.');
-    limitations.push('This compares current estimated standing value with costs recorded only within the selected date range; it is not full lifecycle profit, cash flow, or a realized sale result.');
-
+    if (!salesAvailable) limitations.push('Recorded sales could not be loaded for this report period.');
+    if (!weightHistoryAvailable) limitations.push('Stored weight-history snapshots are unavailable; current standing weight uses complete current pig records only.');
+    if (growth.some((row) => !row.weightDataComplete)) limitations.push('At least one active batch lacks a complete current individual-pig weight total, so its standing value is unavailable.');
+    if (growth.some((row) => !row.growth)) limitations.push('Some batches lack two dated weight points for a recent growth calculation.');
+    if (growth.some((row) => row.ageDays === null)) limitations.push('Some batches lack acquisition-date or age-at-acquisition data.');
+    if (growth.some((row) => row.growth?.previousSnapshotSource === 'auto_feed')) limitations.push('Some growth comparisons start from a feed-based calculated weight, not a direct physical weigh-in.');
+    if (summary.missingExpenseAmountCount) limitations.push(`${summary.missingExpenseAmountCount} expense row(s) lack a valid amount; expense totals are unavailable.`);
+    if (summary.missingFeedCostCount) limitations.push(`${summary.missingFeedCostCount} feed-use row(s) lack a valid transaction-time quantity or price.`);
+    if (summary.missingVaccineCostCount) limitations.push(`${summary.missingVaccineCostCount} vaccination row(s) lack a valid dose or transaction-time price.`);
+    if (!summary.standingValueAvailable) limitations.push('Standing livestock value is unavailable because a complete weight total or valid market-price basis is unavailable.');
+    if (!costsAttributableToActivePigs) limitations.push('All-batch costs may include inactive batches; per-active-pig and per-kilogram cost attribution is therefore not reported.');
+    if (batchId) limitations.push('Only expenses explicitly assigned to the selected batch are included; unassigned expenses are not allocated.');
+    if (!summary.realizedProfitAvailable) limitations.push('The records do not provide complete lifecycle costs allocated to pigs sold; realized profit and realized margin are not asserted.');
+    limitations.push('Period-cost recovery price uses only recorded costs in the selected date range; it is not a full lifecycle break-even price.');
+    limitations.push('No comparable prior-period financial snapshot is available for this analysis.');
+    const weightMeasurementProvenance = growth.map((row) => ({
+      batchCode: row.batchCode,
+      complete: row.weightDataComplete,
+      currentWeightBasis: 'sum of current owner-scoped pigs.weight values; per-entry measurement source is not stored in this query',
+      recordedHistorySources: row.weightHistorySources,
+    }));
     const context = {
       period: { from, to },
-      selection: batchId ? 'one selected batch' : 'all active batches',
+      selection: batchId ? 'selected batch' : 'all active batches for valuation; farm-wide period costs and sales',
+      batchFilter: { batchId: batchId || null, scope: batchId ? 'selected batch only' : 'all batches for ledger/costs; active batches for standing value' },
+      financialIndicators,
+      financialSummary: {
+        recordedCostsInSelectedPeriod: {
+          recordedExpenseOutflowsPhp: summary.recordedExpenses,
+          inventoryPurchaseExpenditurePhp: summary.inventoryPurchaseExpenditure,
+          operationalRecordedExpensesPhp: summary.operationalRecordedExpenses,
+          feedUsageCostPhp: summary.feedUsageCost,
+          vaccineUsageCostPhp: summary.vaccineUsageCost,
+        },
+        totalRecordedCostsPhp: summary.totalRecordedCosts,
+        estimatedStandingValuePhp: summary.standingValue,
+        estimatedStandingValueLessSelectedPeriodCostsPhp: summary.standingValueLessCosts,
+      },
+      priceBasis: summary.priceBasis,
       growth,
-      valuation,
-      recordedCostsInSelectedPeriod: costRows,
-      totalRecordedCostsPhp,
-      estimatedStandingValuePhp,
-      estimatedStandingValueLessSelectedPeriodCostsPhp,
-      expenseRecordCount: expenses.length,
-      feedUsageRecordCount: feeds.length,
-      vaccinationRecordCount: vaccinations.length,
+      weightMeasurementProvenance,
+      recordCounts: { sales: salesAvailable ? sales.length : null, expenses: expenses.length, feedUsage: feeds.length, vaccinations: vaccinations.length },
+      missingFinancialInformation: limitations,
       limitations,
       priceSource: selectedPrice !== null ? String(priceSource || 'user-selected local price').slice(0, 100) : null,
     };
+    if (req.aiSignal?.aborted || res.headersSent) return;
     let aiAnalysis = null;
     let aiAnalysisError = null;
     let aiAnalysisErrorCategory = null;
     try {
       currentStage = 'generate_ai_interpretation';
-      aiAnalysis = await generateProfitAnalysis({
+      aiAnalysis = await generateAnalysis({
         context,
         ownerId: req.user.id,
         cacheScope: `${from}:${to}:${batchId || 'active'}`,
+        signal: req.aiSignal,
       });
       aiAnalysisError = aiAnalysis?.cacheMetadata?.error?.message || null;
       aiAnalysisErrorCategory = aiAnalysis?.cacheMetadata?.error?.category || null;
     } catch (aiError) {
+      if (req.aiSignal?.aborted || res.headersSent) return;
       logProfitAiDiagnostic({
         event: 'profit_ai_analysis_failed',
         requestId: req.requestId,
@@ -236,8 +294,10 @@ export const generateAiProfitAnalysis = async (req, res) => {
         ? 'AI profit analysis is not configured.'
         : aiError.category ? aiError.message : 'AI interpretation is temporarily unavailable.';
     }
+    if (req.aiSignal?.aborted || res.headersSent) return;
     res.json({ success: true, available: true, deterministic: context, aiAnalysis, aiAnalysisError, aiAnalysisErrorCategory });
   } catch (error) {
+    if (req.aiSignal?.aborted || res.headersSent) return;
     logProfitAiDiagnostic({
       event: 'profit_ai_request_failed',
       requestId: req.requestId,
@@ -253,3 +313,7 @@ export const generateAiProfitAnalysis = async (req, res) => {
     });
   }
 };
+return generateAiProfitAnalysis;
+};
+
+export const generateAiProfitAnalysis = createProfitAnalysisHandler();

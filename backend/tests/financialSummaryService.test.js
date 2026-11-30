@@ -25,23 +25,50 @@ const baseInput = {
 
 test('calculates the Reports financial summary from backend source records', () => {
   const result = calculateFinancialSummary(baseInput);
-  assert.deepEqual(result, {
-    actualRevenue: 200,
-    recordedExpenses: 30,
-    recordedProfit: 170,
-    feedUsageCost: 20,
-    vaccineUsageCost: 14,
-    totalRecordedCosts: 64,
-    standingWeightKg: 50,
-    standingValue: 600,
-    standingValueLessCosts: 536,
-    pricePerKg: 12,
-    priceBasis: 'selected market price: Calaca',
-    missingFeedCostCount: 0,
-    missingVaccineCostCount: 0,
-    standingValueAvailable: true,
-    totalRecordedCostsAvailable: true,
+  assert.equal(result.actualRevenue, 200);
+  assert.equal(result.recordedExpenses, 30);
+  assert.equal(result.inventoryPurchaseExpenditure, 0);
+  assert.equal(result.operationalRecordedExpenses, 30);
+  assert.equal(result.recordedProfit, 170);
+  assert.equal(result.recordedCashFlow, 170);
+  assert.equal(result.feedUsageCost, 20);
+  assert.equal(result.vaccineUsageCost, 14);
+  assert.equal(result.totalRecordedCosts, 64);
+  assert.equal(result.totalOperatingCosts, 64);
+  assert.equal(result.standingWeightKg, 50);
+  assert.equal(result.activePigCount, 2);
+  assert.equal(result.standingValue, 600);
+  assert.equal(result.standingValueLessCosts, 536);
+  assert.equal(result.pricePerKg, 12);
+  assert.equal(result.priceBasis, 'selected market price: Calaca');
+  assert.equal(result.missingExpenseAmountCount, 0);
+  assert.equal(result.missingFeedCostCount, 0);
+  assert.equal(result.missingVaccineCostCount, 0);
+  assert.equal(result.standingValueAvailable, true);
+  assert.equal(result.totalRecordedCostsAvailable, true);
+  assert.equal(result.totalOperatingCostsAvailable, true);
+});
+
+test('excludes inventory purchase outflow from consumption-basis operating costs', () => {
+  const result = calculateFinancialSummary({
+    ...baseInput,
+    expenses: [
+      { expense_type: 'Feed', amount: '100.00' },
+      { expense_type: 'Vaccine', amount: '25.00' },
+      { expense_type: 'Utilities', amount: '10.00' },
+    ],
+    feedRecords: [{ quantity_kg: '5', unit_price_at_usage: '2.00' }],
+    vaccinationRecords: [{ dosage: '3', price_per_dose_at_usage: '4.00' }],
   });
+
+  assert.equal(result.recordedExpenses, 135);
+  assert.equal(result.recordedProfit, 65);
+  assert.equal(result.recordedCashFlow, 65);
+  assert.equal(result.inventoryPurchaseExpenditure, 125);
+  assert.equal(result.operationalRecordedExpenses, 10);
+  assert.equal(result.totalRecordedCosts, 32);
+  assert.equal(result.totalOperatingCosts, 32);
+  assert.equal(result.standingValueLessCosts, 568);
 });
 
 test('marks costs unavailable when transaction-time cost inputs are missing', () => {
@@ -84,6 +111,7 @@ test('builds a stable database key for the filter and price assumptions', () => 
   assert.equal(row.scope_key, JSON.stringify(['2026-11-01', '2026-11-30', 'batch-1', '12.00', '10.00', 'Calaca']));
   assert.equal(row.standing_value, 600);
   assert.equal(row.total_recorded_costs, 64);
+  assert.ok(row.financial_indicators);
 });
 
 test('returns the exact persisted snapshot row from the upsert', async () => {
@@ -284,6 +312,39 @@ test('returns snapshot migration guidance only when the snapshot table is missin
   assert.match(responseBody.message, /20261129_financial_report_snapshots\.sql/);
 });
 
+test('returns financial cost-breakdown migration guidance when snapshot columns are missing', async () => {
+  const rows = { harvest_sales: [], expenses: [], feed_records: [], vaccination_records: [], pig_batches: [] };
+  const missingColumn = Object.assign(
+    new Error("Could not find the 'total_operating_costs' column of 'financial_report_snapshots' in the schema cache"),
+    { code: 'PGRST204' },
+  );
+  const storage = {
+    from(table) {
+      const query = {
+        select: () => query,
+        eq: () => query,
+        order: () => query,
+        gte: () => query,
+        lte: () => query,
+        in: () => query,
+        range: async () => ({ data: rows[table] || [], error: null }),
+        upsert: () => ({ select: () => ({ single: async () => ({ data: null, error: missingColumn }) }) }),
+      };
+      return query;
+    },
+  };
+  const handler = createFinancialReportHandler(storage);
+  let statusCode = 200;
+  let responseBody;
+  const response = {
+    status(code) { statusCode = code; return this; },
+    json(body) { responseBody = body; return this; },
+  };
+  await handler({ user: { id: 'owner-1' }, query: {} }, response);
+  assert.equal(statusCode, 503);
+  assert.match(responseBody.message, /20261130_financial_cost_breakdown\.sql/);
+});
+
 test('rejects invalid financial-summary price inputs before querying storage', async () => {
   const storage = { from: () => { throw new Error('must not query'); } };
   const handler = createFinancialReportHandler(storage);
@@ -294,4 +355,34 @@ test('rejects invalid financial-summary price inputs before querying storage', a
   };
   await handler({ user: { id: 'owner-1' }, query: { selected_price_per_kg: '-1' } }, response);
   assert.equal(statusCode, 400);
+});
+
+test('calculates backend financial decision indicators from the same summary figures', () => {
+  const result = calculateFinancialSummary({
+    sales: [{ revenue: '2412479.81' }],
+    expenses: [],
+    feedRecords: [{ quantity_kg: '1', unit_price_at_usage: '74019.68' }],
+    vaccinationRecords: [{ dosage: '1', price_per_dose_at_usage: '396.36' }],
+    batches: [{ id: 'batch-1', pig_count: 2, status: 'Active', sale_price_per_kg: null }],
+    pigs: [
+      { batch_id: 'batch-1', weight: '655' },
+      { batch_id: 'batch-1', weight: '655' },
+    ],
+    selectedPricePerKg: 152.5,
+    costsAttributableToActivePigs: true,
+  });
+
+  assert.equal(result.actualRevenue, 2412479.81);
+  assert.equal(result.totalRecordedCosts, 74416.04);
+  assert.equal(result.standingValue, 199775);
+  assert.equal(result.standingValueLessCosts, 125358.96);
+  assert.equal(result.standingWeightKg, 1310);
+  assert.ok(Math.abs(result.standingValueMarginPct - 62.75) < 0.01);
+  assert.ok(Math.abs(result.costToStandingValuePct - 37.25) < 0.01);
+  assert.ok(Math.abs(result.feedCostContributionPct - 99.47) < 0.01);
+  assert.ok(Math.abs(result.vaccineCostContributionPct - 0.53) < 0.01);
+  assert.ok(Math.abs(result.standingValueToCostRatio - 2.68) < 0.01);
+  assert.ok(Math.abs(result.periodCostRecoveryPricePerKg - 56.81) < 0.01);
+  assert.equal(result.valuationChangePerPhpPerKg, 1310);
+  assert.equal(result.realizedProfit, null);
 });

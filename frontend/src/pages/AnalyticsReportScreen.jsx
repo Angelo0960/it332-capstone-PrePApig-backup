@@ -32,6 +32,7 @@ import {
 } from 'recharts';
 import backgroundImage from '../../src/assets/Gemini_Generated_Image_o4e5bbo4e5bbo4e5.webp';
 import BottomNav from '../components/BottomNav';
+import ProfitAnalysisView from '../components/ProfitAnalysisView.jsx';
 // ─── IMPORT FROM CENTRAL api.js ───────────────────────────────
 import { API_BASE, getAuthHeaders } from '../api.js';
 import { formatCurrency, formatPricePerKg } from '../utils/formatters.js';
@@ -820,7 +821,7 @@ export default function AnalyticsReportsScreen() {
       : referencePriceForAnalysis
         ? 'Batangas provincial farmgate reference'
         : null;
-    const cacheKey = `profit-ai-analysis-v3:${getUserCacheKey()}:${hashAnalysisInputs({
+    const cacheKey = `profit-ai-analysis-v5:${getUserCacheKey()}:${hashAnalysisInputs({
       request: {
         from,
         to,
@@ -834,6 +835,7 @@ export default function AnalyticsReportsScreen() {
       expenses: filteredExpenses,
       feedRecords: filteredFeedRecords,
       vaccinationRecords: filteredVaccinationRecords,
+      financial,
     })}`;
     const cachedProfitResult = readCache(cacheKey, Number.POSITIVE_INFINITY);
     if (cachedProfitResult?.success === true && cachedProfitResult.aiAnalysis) {
@@ -844,7 +846,7 @@ export default function AnalyticsReportsScreen() {
     setProfitAiError(null);
     setProfitAiLoading(false);
     return undefined;
-  }, [loading, error, batchWeightLoading, batches, selectedBatch, dateRange, selectedPrice, selectedPriceLocation, referencePrice]);
+  }, [loading, error, batchWeightLoading, batches, selectedBatch, dateRange, selectedPrice, selectedPriceLocation, referencePrice, financial]);
 
   const generateProfitAiAnalysis = async () => {
     const selectedBatchRow = selectedBatch === 'All Batches' ? null : batches.find((row) => row.batch_code === selectedBatch);
@@ -864,7 +866,7 @@ export default function AnalyticsReportsScreen() {
       reference_price_per_kg: referencePriceForAnalysis,
       price_source: priceSourceForAnalysis,
     };
-    const cacheKey = `profit-ai-analysis-v3:${getUserCacheKey()}:${hashAnalysisInputs({ request: requestBody, batches, batchTotalWeights, expenses: filteredExpenses, feedRecords: filteredFeedRecords, vaccinationRecords: filteredVaccinationRecords })}`;
+    const cacheKey = `profit-ai-analysis-v5:${getUserCacheKey()}:${hashAnalysisInputs({ request: requestBody, batches, batchTotalWeights, expenses: filteredExpenses, feedRecords: filteredFeedRecords, vaccinationRecords: filteredVaccinationRecords, financial })}`;
     setProfitAiLoading(true);
     setProfitAiError(null);
     profitAiAbortController.current?.abort();
@@ -973,10 +975,10 @@ export default function AnalyticsReportsScreen() {
       `Batch: ${selectedBatch}`,
       '',
       `Actual recorded sales: ${financial ? financial.actualRevenue : 'Unavailable'}`,
-      `Recorded expenses: ${financial ? financial.recordedExpenses : 'Unavailable'}`,
-      `Recorded profit: ${financial ? financial.recordedProfit : 'Unavailable'}`,
-      'Basis: Sales minus recorded expenses by transaction date; unrecorded costs excluded.',
-      'Month,Recorded sales,Recorded expenses,Recorded profit',
+      `Recorded expense outflows: ${financial ? financial.recordedExpenses : 'Unavailable'}`,
+      `Recorded ledger balance (sales less recorded expense outflows; not full profit): ${financial ? financial.recordedProfit : 'Unavailable'}`,
+      'Basis: Sales minus all recorded expense outflows by transaction date; unrecorded lifecycle costs excluded.',
+      'Month,Recorded sales,Recorded expense outflows,Recorded ledger balance',
       ...(financial?.monthly || []).map((row) => `${row.month},${row.revenue},${row.expenses},${row.profit}`),
     ].join('\n');
     const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
@@ -1267,11 +1269,11 @@ export default function AnalyticsReportsScreen() {
               </div>
             </div>
             <div className="analytics-summary-card bg-white/20 backdrop-blur-lg rounded-2xl p-4 border border-white/30 shadow-lg">
-              <div className="analytics-summary-label mb-2 text-xs text-gray-700 font-semibold uppercase tracking-wide">Total recorded costs (period)</div>
+              <div className="analytics-summary-label mb-2 text-xs text-gray-700 font-semibold uppercase tracking-wide">Operating costs (period; inventory purchases excluded)</div>
               <div className="analytics-summary-value font-bold text-gray-900">
-                {financialSummary?.totalRecordedCosts == null
+                {financialSummary?.totalOperatingCosts == null
                   ? financialLoading ? 'Calculating…' : 'Unavailable'
-                  : formatCurrency(financialSummary.totalRecordedCosts)}
+                  : formatCurrency(financialSummary.totalOperatingCosts)}
               </div>
             </div>
             <div className="analytics-summary-card bg-white/20 backdrop-blur-lg rounded-2xl p-4 border border-white/30 shadow-lg">
@@ -1542,8 +1544,8 @@ export default function AnalyticsReportsScreen() {
             <h3 className="font-semibold text-gray-900 mb-3">Financial Summary</h3>
             <div className="space-y-2 mb-3 text-sm">
               <div className="analytics-cost-row flex justify-between"><span>Actual recorded sales (period)</span><strong className="analytics-financial-value">{financialSummary?.actualRevenue == null ? 'Unavailable' : formatCurrency(financialSummary.actualRevenue)}</strong></div>
-              <div className="analytics-cost-row flex justify-between"><span>Manual expenses (period)</span><strong className="analytics-financial-value">{financialSummary?.recordedExpenses == null ? 'Unavailable' : formatCurrency(financialSummary.recordedExpenses)}</strong></div>
-              <div className="analytics-cost-row flex justify-between"><span>Recorded ledger profit (sales minus manual expenses)</span><strong className="analytics-financial-value">{financialSummary?.recordedProfit == null ? 'Unavailable' : formatCurrency(financialSummary.recordedProfit)}</strong></div>
+              <div className="analytics-cost-row flex justify-between"><span>Recorded expense outflows (including inventory purchases)</span><strong className="analytics-financial-value">{financialSummary?.recordedExpenses == null ? 'Unavailable' : formatCurrency(financialSummary.recordedExpenses)}</strong></div>
+              <div className="analytics-cost-row flex justify-between"><span>Recorded ledger balance (sales less recorded outflows; not full profit)</span><strong className="analytics-financial-value">{financialSummary?.recordedProfit == null ? 'Unavailable' : formatCurrency(financialSummary.recordedProfit)}</strong></div>
 
               {financialError && <p className="text-xs text-red-700">{financialError}</p>}
             </div>
@@ -1562,14 +1564,22 @@ export default function AnalyticsReportsScreen() {
                 </div>
               )}
               <div className="border-t border-white/30 pt-2">
-                <div className="text-xs text-gray-600 mb-2">Expenses:</div>
+                <div className="text-xs text-gray-600 mb-2">Consumption-basis operating costs:</div>
                 <div className="analytics-cost-row flex items-center justify-between text-sm mb-1">
-                  <span className="text-gray-700 ml-2">Feeds (transaction-time cost)</span>
+                  <span className="text-gray-700 ml-2">Feed consumed (transaction-time cost)</span>
                   <span className="analytics-financial-value text-gray-900">{financialSummary?.feedUsageCost == null ? 'Unavailable' : formatCurrency(financialSummary.feedUsageCost)}</span>
                 </div>
                 <div className="analytics-cost-row flex items-center justify-between text-sm mb-1">
-                  <span className="text-gray-700 ml-2">Vaccines (transaction-time cost)</span>
+                  <span className="text-gray-700 ml-2">Vaccines consumed (transaction-time cost)</span>
                   <span className="analytics-financial-value text-gray-900">{financialSummary?.vaccineUsageCost == null ? 'Unavailable' : formatCurrency(financialSummary.vaccineUsageCost)}</span>
+                </div>
+                <div className="analytics-cost-row flex items-center justify-between text-sm mb-1">
+                  <span className="text-gray-700 ml-2">Other recorded operating expenses</span>
+                  <span className="analytics-financial-value text-gray-900">{financialSummary?.operationalRecordedExpenses == null ? 'Unavailable' : formatCurrency(financialSummary.operationalRecordedExpenses)}</span>
+                </div>
+                <div className="analytics-cost-row flex items-center justify-between text-sm mb-1">
+                  <span className="text-gray-500 ml-2">Inventory purchase outflow (separate)</span>
+                  <span className="analytics-financial-value text-gray-600">{financialSummary?.inventoryPurchaseExpenditure == null ? 'Unavailable' : formatCurrency(financialSummary.inventoryPurchaseExpenditure)}</span>
                 </div>
                 {(financialSummary?.missingFeedCostCount || 0) > 0 && (
                   <div className="ml-2 mb-2 text-xs text-amber-700">
@@ -1581,19 +1591,18 @@ export default function AnalyticsReportsScreen() {
                     {financialSummary.missingVaccineCostCount} vaccination record(s) lack a valid dose or transaction-time price; vaccine and total costs are unavailable.
                   </div>
                 )}
-                {(financial?.expenseCount || 0) > 0 && (
-                  <div className="analytics-cost-row flex items-center justify-between text-sm mb-1">
-                    <span className="text-gray-700 ml-2">Recorded expenses</span>
-                    <span className="analytics-financial-value text-gray-900">{financialSummary?.recordedExpenses == null ? 'Unavailable' : formatCurrency(financialSummary.recordedExpenses)}</span>
+                {(financialSummary?.missingExpenseAmountCount || 0) > 0 && (
+                  <div className="ml-2 mb-2 text-xs text-amber-700">
+                    {financialSummary.missingExpenseAmountCount} recorded expense row(s) have an invalid amount; expense and consumption-basis operating totals are unavailable.
                   </div>
                 )}
                 <div className="analytics-cost-row flex items-center justify-between text-sm font-semibold border-t border-white/30 pt-2 mt-2">
-                  <span className="text-gray-900">Total recorded costs (period)</span>
-                  <span className="analytics-financial-value text-red-600">{financialSummary?.totalRecordedCosts == null ? 'Unavailable' : formatCurrency(financialSummary.totalRecordedCosts)}</span>
+                  <span className="text-gray-900">Total operating costs (inventory purchases excluded)</span>
+                  <span className="analytics-financial-value text-red-600">{financialSummary?.totalOperatingCosts == null ? 'Unavailable' : formatCurrency(financialSummary.totalOperatingCosts)}</span>
                 </div>
               </div>
               <div className="analytics-net-summary flex items-center justify-between bg-green-100/60 rounded-lg p-3 mt-3">
-                <span className="analytics-net-summary-label font-bold text-gray-900">Estimated value less recorded costs</span>
+                <span className="analytics-net-summary-label font-bold text-gray-900">Estimated value less consumption-basis operating costs</span>
                 <div className="analytics-net-summary-details text-right">
                   <div className="analytics-net-summary-amount text-2xl font-bold text-green-600">
                     {financialSummary?.standingValueLessCosts == null ? 'Unavailable' : formatCurrency(financialSummary.standingValueLessCosts)}
@@ -1617,7 +1626,7 @@ export default function AnalyticsReportsScreen() {
                   </span>
                 )}
               </div>
-              <p className="text-[10px] text-[#6B7280] mb-3">AI interprets recorded weight and expense data. Amounts below are calculated from records and labeled price assumptions; this is not realized or full lifecycle profit.</p>
+              <p className="text-[10px] text-[#6B7280] mb-3">Financial interpretation is based on the same backend summary and selected filters. Standing livestock value and selected-period cost recovery are estimates—not sales revenue, realized profit, or full-lifecycle break-even.</p>
               {profitAiLoading && <p className="text-sm text-gray-600">Analyzing recorded growth and expenses…</p>}
               {profitAiError && <p className="text-sm text-amber-800">AI estimated-profit analysis unavailable: {profitAiError}</p>}
               {profitAiResult?.aiAnalysis?.generatedAt && <p className="mb-2 text-[10px] text-gray-500">Last successful analysis: {new Date(profitAiResult.aiAnalysis.generatedAt).toLocaleString()}</p>}
@@ -1632,12 +1641,12 @@ export default function AnalyticsReportsScreen() {
                       <div className="rounded-lg bg-white/70 p-2"><span className="block text-gray-600">Recorded costs ({context.period.from} to {context.period.to})</span><strong>{context.totalRecordedCostsPhp == null ? 'Unavailable' : formatCurrency(context.totalRecordedCostsPhp)}</strong></div>
                       <div className="rounded-lg bg-white/70 p-2"><span className="block text-gray-600">Standing value less selected-period costs</span><strong>{context.estimatedStandingValueLessSelectedPeriodCostsPhp == null ? 'Unavailable' : formatCurrency(context.estimatedStandingValueLessSelectedPeriodCostsPhp)}</strong></div>
                     </div>
-
-                    {analysis && <>
-                      <p className="text-sm leading-6 text-[#252838]">{analysis.analysis}</p>
-                      <p className="text-sm leading-6 text-[#252838] mt-2"><strong className="text-[#ad1457]">Suggestion:</strong> {analysis.suggestion}</p>
-                      {analysis.actions?.length > 0 && <ul className="list-disc pl-4 mt-2 text-xs text-[#555B6E]">{analysis.actions.map((action) => <li key={action}>{action}</li>)}</ul>}
-                    </>}
+                    <ProfitAnalysisView
+                      deterministic={context}
+                      analysis={analysis}
+                      formatCurrency={formatCurrency}
+                      formatPricePerKg={formatPricePerKg}
+                    />
 
                   </>
                 );
