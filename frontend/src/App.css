@@ -655,6 +655,11 @@ textarea {
   max-width: 72rem;
 }
 
+.responsive-modal,
+.responsive-modal * {
+  color: #000 !important;
+}
+
 .responsive-modal {
   width: min(100%, 32rem);
   max-height: calc(100dvh - 2rem);
