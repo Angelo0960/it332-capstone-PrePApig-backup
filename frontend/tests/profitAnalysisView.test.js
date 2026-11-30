@@ -9,7 +9,9 @@ const reportsSource = readFileSync(new URL('../src/pages/AnalyticsReportScreen.j
 
 test('Reports renders the module-specific financial interpretation view', () => {
   assert.match(reportsSource, /ProfitAnalysisView/);
-  assert.match(reportsSource, /profit-ai-analysis-v5:/);
+  assert.match(reportsSource, /profit-ai-analysis-v6:/);
+  assert.doesNotMatch(reportsSource, /context\.estimatedStandingValuePhp/);
+  assert.doesNotMatch(reportsSource, /Financial interpretation is based on the same backend summary/);
   const viewSource = readFileSync(new URL('../src/components/ProfitAnalysisView.jsx', import.meta.url), 'utf8');
   for (const section of ['Financial Performance', 'Cost Efficiency', 'Profitability', 'Market Price Sensitivity', 'Financial Risk', 'Recommendations', 'Data Limitations']) {
     assert.ok(viewSource.includes(section), `missing section: ${section}`);
@@ -32,9 +34,16 @@ test('structured profit analysis renders backend metrics and sections as respons
         standingValueToCostRatio: 2.68,
         feedCostContributionPct: 99.47,
         vaccineCostContributionPct: 0.53,
+        otherCostContributionPct: 0,
+        costPerActivePigPhp: 1550.96,
+        costPerKgPhp: 39.59,
         periodCostRecoveryPricePerKg: 56.81,
         marketPriceSensitivity: { scenarios: [{ priceChangePct: 5, estimatedValue: 209763.75, valueChangePhp: 9988.75 }] },
-        expenseReductionScenarios: [{ reductionPct: 5, savingsPhp: 3720.80, remainingCostsPhp: 70695.24 }],
+        expenseReductionScenarios: [
+          { reductionPct: 5, savingsPhp: 3720.80, remainingCostsPhp: 70695.24 },
+          { reductionPct: 10, savingsPhp: 7444.60, remainingCostsPhp: 67001.44 },
+          { reductionPct: 15, savingsPhp: 11166.91, remainingCostsPhp: 63279.13 },
+        ],
       } },
       analysis: {
         financialPerformance: { interpretation: 'Sales are realized; livestock valuation remains estimated.', metricReferences: ['standingValueMarginPct'] },
@@ -54,10 +63,14 @@ test('structured profit analysis renders backend metrics and sections as respons
       assert.ok(markup.includes(section), `missing rendered section: ${section}`);
     }
     assert.match(markup, /62\.75%/);
-    assert.match(markup, /2\.68×/);
     assert.match(markup, /PHP 56\.81\/kg/);
-    assert.match(markup, /9,?988\.75/);
-    assert.match(markup, /grid-cols-2/);
+    assert.match(markup, /10% cost-saving example:/);
+    assert.match(markup, /Save PHP 7444\.60/);
+    assert.doesNotMatch(markup, /5% reduction: save/);
+    assert.doesNotMatch(markup, /15% reduction: save/);
+    assert.doesNotMatch(markup, /Vaccine cost share|Other cost share|Recorded cost \/ active pig|Recorded cost \/ kg/);
+    assert.doesNotMatch(markup, /standingValueMarginPct:|feedCostContributionPct:|marketPriceSensitivity:/);
+    assert.match(markup, /sm:grid-cols-3/);
   } finally {
     await server.close();
   }

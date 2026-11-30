@@ -12,7 +12,7 @@ const AI_ERROR_MESSAGES = Object.freeze({
   timeout: 'AI analysis timed out. Try again later.',
   empty_response: 'The AI provider returned an empty response. Try again later.',
   invalid_json: 'The AI provider returned invalid or incomplete JSON. Try again later.',
-  truncated_response: 'The AI provider response was cut off before it was complete. Try again later.',
+  truncated_response: 'AI reply was cut short. Try again.',
   schema_validation: 'The AI provider response did not match the required analysis fields. Try again later.',
   provider_error: 'The AI provider is temporarily unavailable. Try again later.',
   cancelled: 'The AI analysis request was cancelled.',

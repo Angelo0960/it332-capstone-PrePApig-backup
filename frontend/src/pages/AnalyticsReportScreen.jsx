@@ -821,7 +821,7 @@ export default function AnalyticsReportsScreen() {
       : referencePriceForAnalysis
         ? 'Batangas provincial farmgate reference'
         : null;
-    const cacheKey = `profit-ai-analysis-v5:${getUserCacheKey()}:${hashAnalysisInputs({
+    const cacheKey = `profit-ai-analysis-v6:${getUserCacheKey()}:${hashAnalysisInputs({
       request: {
         from,
         to,
@@ -866,7 +866,7 @@ export default function AnalyticsReportsScreen() {
       reference_price_per_kg: referencePriceForAnalysis,
       price_source: priceSourceForAnalysis,
     };
-    const cacheKey = `profit-ai-analysis-v5:${getUserCacheKey()}:${hashAnalysisInputs({ request: requestBody, batches, batchTotalWeights, expenses: filteredExpenses, feedRecords: filteredFeedRecords, vaccinationRecords: filteredVaccinationRecords, financial })}`;
+    const cacheKey = `profit-ai-analysis-v6:${getUserCacheKey()}:${hashAnalysisInputs({ request: requestBody, batches, batchTotalWeights, expenses: filteredExpenses, feedRecords: filteredFeedRecords, vaccinationRecords: filteredVaccinationRecords, financial })}`;
     setProfitAiLoading(true);
     setProfitAiError(null);
     profitAiAbortController.current?.abort();
@@ -1626,31 +1626,16 @@ export default function AnalyticsReportsScreen() {
                   </span>
                 )}
               </div>
-              <p className="text-[10px] text-[#6B7280] mb-3">Financial interpretation is based on the same backend summary and selected filters. Standing livestock value and selected-period cost recovery are estimates—not sales revenue, realized profit, or full-lifecycle break-even.</p>
-              {profitAiLoading && <p className="text-sm text-gray-600">Analyzing recorded growth and expenses…</p>}
-              {profitAiError && <p className="text-sm text-amber-800">AI estimated-profit analysis unavailable: {profitAiError}</p>}
-              {profitAiResult?.aiAnalysis?.generatedAt && <p className="mb-2 text-[10px] text-gray-500">Last successful analysis: {new Date(profitAiResult.aiAnalysis.generatedAt).toLocaleString()}</p>}
+              <p className="text-[10px] text-[#6B7280] mb-3">Standing value is an estimate; period-cost recovery is not full-lifecycle break-even.</p>
+              {profitAiLoading && <p className="text-sm text-gray-600">Analyzing financial results…</p>}
+              {profitAiError && <p className="text-sm text-amber-800">{profitAiError}</p>}
               {profitAiResult?.available === false && <p className="text-sm text-gray-600">{profitAiResult.message}</p>}
-              {profitAiResult?.available && (() => {
-                const context = profitAiResult.deterministic;
-                const analysis = profitAiResult.aiAnalysis;
-                return (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3 text-xs">
-                      <div className="rounded-lg bg-white/70 p-2"><span className="block text-gray-600">Estimated standing value</span><strong>{context.estimatedStandingValuePhp == null ? 'Unavailable' : formatCurrency(context.estimatedStandingValuePhp)}</strong></div>
-                      <div className="rounded-lg bg-white/70 p-2"><span className="block text-gray-600">Recorded costs ({context.period.from} to {context.period.to})</span><strong>{context.totalRecordedCostsPhp == null ? 'Unavailable' : formatCurrency(context.totalRecordedCostsPhp)}</strong></div>
-                      <div className="rounded-lg bg-white/70 p-2"><span className="block text-gray-600">Standing value less selected-period costs</span><strong>{context.estimatedStandingValueLessSelectedPeriodCostsPhp == null ? 'Unavailable' : formatCurrency(context.estimatedStandingValueLessSelectedPeriodCostsPhp)}</strong></div>
-                    </div>
-                    <ProfitAnalysisView
-                      deterministic={context}
-                      analysis={analysis}
-                      formatCurrency={formatCurrency}
-                      formatPricePerKg={formatPricePerKg}
-                    />
-
-                  </>
-                );
-              })()}
+              {profitAiResult?.available && <ProfitAnalysisView
+                deterministic={profitAiResult.deterministic}
+                analysis={profitAiResult.aiAnalysis}
+                formatCurrency={formatCurrency}
+                formatPricePerKg={formatPricePerKg}
+              />}
             </div>
 
             {/* Expense Breakdown Chart */}

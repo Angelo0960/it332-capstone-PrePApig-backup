@@ -117,6 +117,31 @@ test('profit response requires relevant references for every available analysis 
   assert.equal(validate({ ...valid, financialPerformance: { ...valid.financialPerformance, interpretation: 'Recorded revenue is PHP 999999.' } }), false);
 });
 
+test('profit response rejects verbose content and oversized lists', async () => {
+  let validate;
+  await generateProfitAnalysis({
+    context: { financialIndicators: {
+      standingValueLessCosts: 100,
+      feedUsageCost: 50,
+      totalRecordedCosts: 50,
+      standingValueMarginPct: 50,
+      marketPriceSensitivity: { scenarios: [] },
+    } },
+    requestProvider: async (options) => {
+      validate = options.validateResponse;
+      return { payload: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(makeStructuredAnalysis()) }] } }] }, provider: 'openrouter' };
+    },
+  });
+  const valid = makeStructuredAnalysis();
+  assert.equal(validate(valid), true);
+  assert.equal(validate({ ...valid, financialPerformance: { ...valid.financialPerformance, interpretation: 'word '.repeat(90) } }), false);
+  const overWordBudget = { ...valid, ...Object.fromEntries(['financialPerformance', 'costEfficiency', 'profitability', 'marketPriceSensitivity'].map((key) => [key, { ...valid[key], interpretation: 'word '.repeat(51) }])) };
+  assert.equal(validate(overWordBudget), false);
+  assert.equal(validate({ ...valid, riskReasons: [...valid.riskReasons, ...valid.riskReasons, ...valid.riskReasons] }), false);
+  assert.equal(validate({ ...valid, actions: [...valid.actions, ...valid.actions, ...valid.actions, ...valid.actions] }), false);
+  assert.equal(validate({ ...valid, limitations: [...valid.limitations, ...valid.limitations, ...valid.limitations] }), false);
+});
+
 test('profit analysis forwards client cancellation to the provider adapter', async () => {
   const signal = new AbortController().signal;
   let receivedSignal;

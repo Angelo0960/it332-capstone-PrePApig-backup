@@ -13,6 +13,11 @@ test('distinguishes the app request-rate cap from an AI provider rate limit', ()
   assert.match(getAiErrorMessage('quota_rpm'), /AI provider.*rate limit/i);
 });
 
+test('maps a truncated AI answer to a concise retry message', () => {
+  assert.equal(getAiErrorMessage('truncated_response'), 'AI reply was cut short. Try again.');
+});
+
+
 test('maps permanent provider and response-validation failures to actionable safe messages', () => {
   assert.match(getAiErrorMessage('authentication'), /authentication failed/i);
   assert.match(getAiErrorMessage('billing'), /billing|credits/i);

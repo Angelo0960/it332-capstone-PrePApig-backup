@@ -114,6 +114,22 @@ const hasRelevantReference = (sectionKey, section, availableMetricReferences) =>
   const relevantMetrics = SECTION_METRICS[sectionKey].filter((key) => availableMetricReferences.has(key));
   return relevantMetrics.length === 0 || section.metricReferences.some((key) => relevantMetrics.includes(key));
 };
+const MAX_RISK_REASONS = 2;
+const MAX_ACTIONS = 3;
+const MAX_LIMITATIONS = 2;
+const MAX_TOTAL_NARRATIVE_WORDS = 200;
+const narrativeIsConcise = (structured) => {
+  const texts = [
+    ...['financialPerformance', 'costEfficiency', 'profitability', 'marketPriceSensitivity'].map((key) => [structured[key]?.interpretation, 320]),
+    ...structured.riskReasons.map((item) => [item.reason, 180]),
+    [structured.suggestion, 220],
+    ...structured.actions.map((item) => [item.action, 180]),
+    ...structured.limitations.map((item) => [item, 160]),
+  ];
+  const content = texts.map(([text]) => String(text || '').trim());
+  return texts.every(([text, maximum]) => isNonEmptyText(text) && String(text).trim().length <= maximum)
+    && content.join(' ').split(/\s+/).filter(Boolean).length <= MAX_TOTAL_NARRATIVE_WORDS;
+};
 const collectNumericValues = (value, values = new Set()) => {
   if (typeof value === 'number' && Number.isFinite(value)) values.add(value);
   else if (Array.isArray(value)) value.forEach((item) => collectNumericValues(item, values));
@@ -141,14 +157,18 @@ const validateProfitAnalysis = (structured, availableMetricReferences = null, su
       && hasRelevantReference(key, structured[key], availableMetricReferences))
   && ['low', 'medium', 'high', 'unknown'].includes(String(structured.riskLevel || '').toLowerCase())
   && Array.isArray(structured.riskReasons)
+  && structured.riskReasons.length <= MAX_RISK_REASONS
   && structured.riskReasons.every((item) => item && Object.keys(item).every((key) => ['reason', 'metricReferences'].includes(key))
     && isNonEmptyText(item.reason) && validReferences(item.metricReferences, availableMetricReferences))
   && isNonEmptyText(structured.suggestion)
   && Array.isArray(structured.actions)
+  && structured.actions.length <= MAX_ACTIONS
   && structured.actions.every((item) => item && Object.keys(item).every((key) => ['action', 'metricReferences'].includes(key))
     && isNonEmptyText(item.action) && validReferences(item.metricReferences, availableMetricReferences))
   && Array.isArray(structured.limitations)
+  && structured.limitations.length <= MAX_LIMITATIONS
   && structured.limitations.every(isNonEmptyText)
+  && narrativeIsConcise(structured)
   && narrativeNumbersAreSupported(structured, supportedNumbers);
 
 const generateProfitAnalysisUncached = async ({ context, signal, fetchImpl = fetch, apiKey = getApiKey(), model = getGeminiModel(), requestProvider = requestAiProvider, requestGemini = null }) => {
@@ -173,7 +193,8 @@ const generateProfitAnalysisUncached = async ({ context, signal, fetchImpl = fet
     'Market sensitivity: interpret only backend marketPriceSensitivity scenarios and report their price basis. Do not make outside price forecasts.',
     'Risk: assign financial risk from actual cost/revenue/value evidence only. Incomplete or old weight measurements are data-quality limitations, not by themselves medium/high financial risk. Explain each risk reason and cite supported metricReferences.',
     'Recommendations must be specific, practical, proportionate to the supplied cost categories or scenarios, and cite at least one metric reference when relevant. Do not invent causes or historical comparisons.',
-    'Keep each section concise. Use numerical amounts only when present in supplied metrics; do not introduce independently computed numbers. Put unavailable/missing expense, incomplete lifecycle-cost, stale-weight, provenance, and historical-comparison caveats in limitations without letting them dominate the analysis.',
+    'Keep the four analysis sections to one short sentence each (30 words maximum); return at most two risk reasons, three actions, and two limitations. The suggestion should be one sentence. Keep the entire narrative at or below 180 words and omit any introduction or closing summary.',
+    'Use backend numbers exactly as supplied. Put only material missing-data caveats in limitations; do not let data-quality caveats dominate the financial interpretation.',
     'Return JSON only in the required module-specific schema. Each analysis section must include interpretation and metricReferences. Every reference must be an available financialIndicators key. riskReasons and actions must also include metricReferences.',
     `Verified context: ${JSON.stringify(context)}`,
   ].join('\\n');
@@ -232,7 +253,7 @@ export const generateProfitAnalysis = async ({ context, ownerId, cacheScope, sig
     feature: 'profit_analysis',
     model: getAiProviderCacheModel(),
     cacheScope: cacheScope ?? 'profit-analysis',
-    promptVersion: 'profit-analysis-v5-financial-reference-validation',
+    promptVersion: 'profit-analysis-v6-concise-output',
     sourceData: context,
     signal,
     generate: (requestSignal) => generateProfitAnalysisUncached({ context, signal: requestSignal, fetchImpl, apiKey, model, requestProvider, requestGemini }),
