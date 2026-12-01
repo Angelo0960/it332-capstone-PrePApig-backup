@@ -906,6 +906,16 @@ textarea {
 .dashboard-theme [class*="focus:ring-pink-"]:focus { --tw-ring-color: rgba(255, 47, 114, 0.5) !important; }
 .dashboard-theme .desktop-app-content { color: var(--dashboard-ink); }
 
+.dashboard-theme .feed-input-modal label,
+.dashboard-theme .vaccination-input-modal label {
+  color: #000000 !important;
+}
+
+.dashboard-theme .feed-input-modal .input-modal-submit,
+.dashboard-theme .vaccination-input-modal .input-modal-submit {
+  color: #ffffff !important;
+}
+
 /* Keep feed and vaccination summary cards visually aligned. */
 .feeds-desktop-content .feeds-summary-card,
 .vaccination-desktop-content .vaccination-summary-card {
