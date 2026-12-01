@@ -34,11 +34,13 @@ import backgroundImage from '../../src/assets/Gemini_Generated_Image_o4e5bbo4e5b
 import BottomNav from '../components/BottomNav';
 import ProfitAnalysisView from '../components/ProfitAnalysisView.jsx';
 import InventoryPurchaseBreakdown from '../components/InventoryPurchaseBreakdown.js';
+import BatchGrowthChart from '../components/BatchGrowthChart.js';
 // ─── IMPORT FROM CENTRAL api.js ───────────────────────────────
 import { API_BASE, getAuthHeaders } from '../api.js';
 import { formatCurrency, formatPricePerKg } from '../utils/formatters.js';
 import { getUserCacheKey, readCache, writeCache } from '../utils/cache.js';
 import { buildBatchDisplayNames } from '../utils/batchNames.js';
+import { buildBatchGrowthChartModel } from '../utils/batchGrowthChart.js';
 import { shouldResetFeedForecastAi } from '../utils/feedForecastAiState.js';
 import { getAiErrorMessage } from '../utils/aiErrorMessages.js';
 import { isCurrentAiRequest } from '../utils/aiRequestState.js';
@@ -55,6 +57,13 @@ import {
 
 const DEFAULT_PRICE_LOCATIONS = ['Lemery', 'Calaca', 'Tuy', 'Balayan', 'Lian', 'Nasugbu', 'Taal'];
 const DEFAULT_PRICE_POINTS = [];
+const EMPTY_BATCH_GROWTH_HISTORY = {
+  loading: true,
+  available: true,
+  batches: [],
+  data: [],
+  message: '',
+};
 const hasDisplayablePrice = (point) => {
   const price = Number(point?.pricePhpPerKg);
   const hasPrice = point?.pricePhpPerKg != null && Number.isFinite(price) && price > 0;
@@ -96,6 +105,9 @@ export default function AnalyticsReportsScreen() {
 
   // Data state
   const [batches, setBatches] = useState([]);
+  const [batchGrowthResult, setBatchGrowthResult] = useState({
+    ownerKey: null, loading: false, available: true, batches: [], data: [], message: '',
+  });
   const [batchTotalWeights, setBatchTotalWeights] = useState({});
   const [batchWeightLoading, setBatchWeightLoading] = useState(false);
   const [sales, setSales] = useState([]);
@@ -157,6 +169,10 @@ export default function AnalyticsReportsScreen() {
 
 
   const getDateQuery = () => getReportDateQuery(dateRange);
+  const growthOwnerKey = getUserCacheKey();
+  const batchGrowthHistory = batchGrowthResult.ownerKey === growthOwnerKey
+    ? batchGrowthResult
+    : EMPTY_BATCH_GROWTH_HISTORY;
   const financialBatch = selectedBatch === 'All Batches'
     ? null
     : batches.find((row) => row.batch_code === selectedBatch);
@@ -183,6 +199,15 @@ export default function AnalyticsReportsScreen() {
   const financialError = financialScope && financialRequestMatchesScope
     ? financialRequestState.error
     : null;
+  const growthSelectedBatchId = selectedBatch === 'All Batches'
+    ? null
+    : batches.find((batch) => batch.batch_code === selectedBatch)?.id ?? '';
+  const batchGrowthChartModel = useMemo(() => buildBatchGrowthChartModel({
+    history: batchGrowthHistory.data,
+    batches: batchGrowthHistory.batches,
+    displayNames: buildBatchDisplayNames(batches),
+    selectedBatchId: growthSelectedBatchId,
+  }), [batchGrowthHistory.data, batchGrowthHistory.batches, batches, growthSelectedBatchId]);
 
   useEffect(() => () => {
     aiAbortController.current?.abort();
@@ -527,6 +552,40 @@ export default function AnalyticsReportsScreen() {
     return () => controller.abort();
   }, [dateRange]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${API_BASE}/reports/batch-growth-history`, {
+      headers: getAuthHeaders(),
+      signal: controller.signal,
+      cache: 'no-store',
+    }).then(async (response) => {
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error('Batch growth history could not be loaded.');
+      return result;
+    }).then((result) => {
+      if (controller.signal.aborted) return;
+      setBatchGrowthResult({
+        ownerKey: growthOwnerKey,
+        loading: false,
+        available: result.available !== false,
+        batches: Array.isArray(result.batches) ? result.batches : [],
+        data: Array.isArray(result.data) ? result.data : [],
+        message: result.message || '',
+      });
+    }).catch((requestError) => {
+      if (requestError.name === 'AbortError' || controller.signal.aborted) return;
+      setBatchGrowthResult({
+        ownerKey: growthOwnerKey,
+        loading: false,
+        available: false,
+        batches: [],
+        data: [],
+        message: 'Batch growth history could not be loaded. Please try again later.',
+      });
+    });
+    return () => controller.abort();
+  }, [growthOwnerKey]);
+
   useEffect(() => subscribeToFinancialDataChanges(() => {
     setFinancialRefreshKey((current) => current + 1);
   }), []);
@@ -734,13 +793,6 @@ export default function AnalyticsReportsScreen() {
   const feedForecastMetrics = feedForecast?.calculatedMetrics?.[0] || null;
   const feedStockSnapshot = feedForecast?.feedStockSnapshot || feedForecastAi?.stockContext || null;
   const profitTrend = financial?.monthly || [];
-  const expenseRecords = useMemo(() => {
-    const records = Array.isArray(financial?.expenseRecords) ? financial.expenseRecords : filteredExpenses;
-    return [...records].sort((left, right) => (
-      String(right.expense_date || '').localeCompare(String(left.expense_date || ''))
-      || String(right.id || '').localeCompare(String(left.id || ''))
-    ));
-  }, [financial, filteredExpenses]);
   const expenseBreakdown = useMemo(() => {
     const expenseRows = Array.isArray(financial?.expenseBreakdown)
       ? financial.expenseBreakdown.map((row) => ({ expense_type: row.expense_type, amount: row.amount }))
@@ -1338,6 +1390,13 @@ export default function AnalyticsReportsScreen() {
             </div>
           </div>
 
+          <BatchGrowthChart
+            model={batchGrowthChartModel}
+            loading={batchGrowthHistory.loading}
+            available={batchGrowthHistory.available}
+            message={batchGrowthHistory.message}
+          />
+
           {/* Live web pig price analysis */}
           <div className="bg-white/45 backdrop-blur-xl rounded-[1.75rem] border border-white/60 p-4 shadow-lg mb-4">
             <div className="flex items-start justify-between gap-3 mb-4">
@@ -1736,31 +1795,6 @@ export default function AnalyticsReportsScreen() {
                   {financial ? 'No expenses recorded in this period.' : 'Expense breakdown is unavailable until financial records load.'}
                 </p>
               )}
-              <div className="mt-3 border-t border-gray-200/70 pt-3">
-                <div className="mb-2 text-xs font-semibold text-gray-800">Expense records ({expenseRecords.length})</div>
-                {expenseRecords.length > 0 ? (
-                  <div className="space-y-2">
-                    {expenseRecords.slice(0, 10).map((record) => (
-                      <div key={record.id} className="flex items-start justify-between gap-3 rounded-lg bg-white/55 px-3 py-2">
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold text-gray-800">{record.expense_type || 'Expense'}</div>
-                          <div className="mt-0.5 text-[10px] text-gray-600">
-                            {record.expense_date ? new Date(`${String(record.expense_date).slice(0, 10)}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Date unavailable'}
-                            {batchDisplayNames.get(String(record.batch_id)) ? ` · ${batchDisplayNames.get(String(record.batch_id))}` : ''}
-                            {record.description ? ` · ${record.description}` : ''}
-                          </div>
-                        </div>
-                        <strong className="shrink-0 text-xs text-gray-900">{formatCurrency(record.amount)}</strong>
-                      </div>
-                    ))}
-                    {expenseRecords.length > 10 && (
-                      <p className="text-right text-[10px] text-gray-500">Showing the 10 most recent of {expenseRecords.length} records</p>
-                    )}
-                  </div>
-                ) : (
-                  <p className="text-xs text-gray-600">No expense records in this period.</p>
-                )}
-              </div>
             </div>
 
             <div className="rounded-xl border border-[#ffd1df] bg-white/90 p-4 mb-3 shadow-sm">

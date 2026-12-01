@@ -4,7 +4,8 @@ import test from 'node:test';
 process.env.SUPABASE_URL = 'https://example.supabase.co';
 process.env.SUPABASE_SERVICE_ROLE_KEY = `header.${Buffer.from(JSON.stringify({ role: 'service_role' })).toString('base64url')}.signature`;
 process.env.SUPABASE_ANON_KEY = 'test-anon-key';
-const { createExpenseAiAnalysisHandler } = await import('../controllers/expenseAiController.js');
+const { createExpenseAiAnalysisHandler, loadOwnerExpenseRecords } = await import('../controllers/expenseAiController.js');
+const { default: supabase } = await import('../config/supabase.js');
 
 const makeResponse = () => ({
   statusCode: 200,
@@ -17,6 +18,53 @@ const request = (body = {}) => ({
   user: { id: 'owner-a' },
   requestId: 'request-123',
   body,
+});
+
+test('loads purchase outflows alongside expenses for All Batches using purchase_date', async (t) => {
+  const queries = [];
+  const rows = {
+    expenses: [{ expense_type: 'Utilities', amount: '0', expense_date: '2026-11-22' }],
+    inventory_purchases: [{ purchase_type: 'feed', total_amount: '10500.00', purchase_date: '2026-11-23' }],
+  };
+  t.mock.method(supabase, 'from', (table) => {
+    const trace = { table, filters: [], selected: null };
+    queries.push(trace);
+    const query = {
+      select(fields) { trace.selected = fields; return query; },
+      eq(field, value) { trace.filters.push(['eq', field, value]); return query; },
+      gte(field, value) { trace.filters.push(['gte', field, value]); return query; },
+      lte(field, value) { trace.filters.push(['lte', field, value]); return query; },
+      order() { return query; },
+      range: async (start, end) => ({ data: (rows[table] || []).slice(start, end + 1), error: null }),
+    };
+    return query;
+  });
+
+  const records = await loadOwnerExpenseRecords({ ownerId: 'owner-a', from: '2026-11-01', to: '2026-11-30' });
+
+  assert.equal(records.length, 2);
+  const purchaseQuery = queries.find((query) => query.table === 'inventory_purchases');
+  assert.ok(purchaseQuery);
+  assert.match(purchaseQuery.selected, /purchase_type,total_amount,purchase_date/);
+  assert.ok(purchaseQuery.filters.some(([op, key, value]) => op === 'eq' && key === 'owner_id' && value === 'owner-a'));
+  assert.ok(purchaseQuery.filters.some(([op, key, value]) => op === 'gte' && key === 'purchase_date' && value === '2026-11-01'));
+  assert.ok(purchaseQuery.filters.some(([op, key, value]) => op === 'lte' && key === 'purchase_date' && value === '2026-11-30'));
+  assert.deepEqual(records[1], {
+    expense_type: 'Feed purchase',
+    amount: '10500.00',
+    expense_date: '2026-11-23',
+    source: 'inventory_purchases',
+  });
+
+  queries.length = 0;
+  await loadOwnerExpenseRecords({
+    ownerId: 'owner-a',
+    from: '2026-11-01',
+    to: '2026-11-30',
+    batchId: '11111111-1111-4111-8111-111111111111',
+  });
+  assert.deepEqual(queries.map((query) => query.table), ['expenses']);
+  assert.ok(queries[0].filters.some(([op, key]) => op === 'eq' && key === 'batch_id'));
 });
 
 test('expense AI route builds context from owner-scoped records and ignores client-supplied summaries', async () => {

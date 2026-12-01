@@ -36,6 +36,18 @@ test('expense AI context is aggregated from records, excludes descriptions, and 
   assert.equal(result.limitations.length, 1);
 });
 
+test('treats inventory purchases as farm-level recorded cash outflows in AI expense context', () => {
+  const result = buildExpenseAiSummary([
+    { expense_type: 'Feed purchase', amount: '10500.00', expense_date: '2026-11-23', source: 'inventory_purchases' },
+  ], { from: '2026-11-01', to: '2026-11-30' });
+
+  assert.equal(result.totalRecordedCostsPhp, 10500);
+  assert.equal(result.recordCount, 1);
+  assert.equal(result.scope, 'whole farm');
+  assert.deepEqual(result.breakdown, [{ category: 'Feed', amountPhp: 10500, percent: 100 }]);
+  assert.equal(result.source, 'owner-scoped expense and inventory purchase rows');
+});
+
 test('expense analysis uses the central provider and retains the verified recorded summary', async () => {
   let request;
   const result = await generateExpenseAnalysis({
