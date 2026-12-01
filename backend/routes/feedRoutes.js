@@ -1,3 +1,4 @@
+import { reportAiRequestGuard } from '../middlewares/aiRequestGuard.js';
 import * as feedController from '../controllers/feedController.js';
 import express from 'express';
 import { authMiddleware } from '../middlewares/authMiddleware.js';
@@ -33,7 +34,7 @@ feedRouter.get('/forecast', async (req, res) => {
   }
 });
 
-feedRouter.post('/forecast/ai-analysis', rateLimit({ limit: 5, windowMs: 600000, key: (req) => req.user.id }), async (req, res) => {
+feedRouter.post('/forecast/ai-analysis', reportAiRequestGuard, rateLimit({ limit: 5, windowMs: 600000, key: (req) => req.user.id }), async (req, res) => {
   try {
     const forecast = await getFeedConsumptionForecast({ ownerId: req.user.id, batchId: req.body?.batch_id || 'all', horizonWeeks: req.body?.horizon_weeks || 1, source: 'uploaded_historical' });
     if (forecast.status !== 'forecasted') {

@@ -199,7 +199,7 @@ const generateProfitAnalysisUncached = async ({ context, signal, fetchImpl = fet
     'Keep the four analysis sections to one short sentence each (30 words maximum); return at most two risk reasons, three actions, and two limitations. The suggestion should be one sentence. Keep the entire narrative at or below 180 words and omit any introduction or closing summary.',
     'Use backend numbers exactly as supplied. Put only material missing-data caveats in limitations; do not let data-quality caveats dominate the financial interpretation.',
     'Return JSON only in the required module-specific schema. Each analysis section must include interpretation and metricReferences. Every reference must be an available financialIndicators key. riskReasons and actions must also include metricReferences.',
-    `Verified context: ${JSON.stringify(context)}`,
+    `Verified context: ${JSON.stringify(context?.financialIndicators ? { period: context.period, selection: context.selection, batchFilter: context.batchFilter, financialIndicators: context.financialIndicators, priceBasis: context.priceBasis, limitations: context.limitations, priceSource: context.priceSource } : context)}`,
   ].join('\\n');
   const validateResponse = (structured) => validateProfitAnalysis(structured, availableMetricSet, supportedFinancialNumbers);
   const body = {

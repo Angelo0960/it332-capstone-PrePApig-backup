@@ -167,6 +167,7 @@ export default function AnalyticsReportsScreen() {
   const expenseAiLock = useRef(false);
   const expenseAiRequestRef = useRef(null);
   const profitAiAbortController = useRef(null);
+  const reportAiGate = useRef({ active: false, until: 0 });
 
 
   const getDateQuery = () => getReportDateQuery(dateRange);
@@ -343,6 +344,11 @@ export default function AnalyticsReportsScreen() {
   const generateFeedAiAnalysis = async () => {
     const batch = selectedBatch !== 'All Batches' ? batches.find((row) => row.batch_code === selectedBatch) : null;
     const batchId = batch?.id || 'all';
+    if (reportAiGate.current.active || Date.now() < reportAiGate.current.until) {
+      setFeedForecastAiError('Please wait at least one minute between AI analyses.');
+      return;
+    }
+    reportAiGate.current.active = true;
     setFeedForecastAiLoading(true);
     setFeedForecastAiError(null);
     feedAiAbortController.current?.abort();
@@ -370,6 +376,8 @@ export default function AnalyticsReportsScreen() {
       if (err.name === 'AbortError' || controller.signal.aborted) return;
       setFeedForecastAiError(getAiErrorMessage(err.category, err.message));
     } finally {
+      reportAiGate.current.active = false;
+      reportAiGate.current.until = Date.now() + 60_000;
       if (feedAiAbortController.current === controller) setFeedForecastAiLoading(false);
     }
   };
@@ -980,6 +988,11 @@ export default function AnalyticsReportsScreen() {
       price_source: priceSourceForAnalysis,
     };
     const cacheKey = `profit-ai-analysis-v6:${getUserCacheKey()}:${hashAnalysisInputs({ request: requestBody, batches, batchTotalWeights, expenses: filteredExpenses, feedRecords: filteredFeedRecords, vaccinationRecords: filteredVaccinationRecords, financial })}`;
+    if (reportAiGate.current.active || Date.now() < reportAiGate.current.until) {
+      setProfitAiError('Please wait at least one minute between AI analyses.');
+      return;
+    }
+    reportAiGate.current.active = true;
     setProfitAiLoading(true);
     setProfitAiError(null);
     profitAiAbortController.current?.abort();
@@ -1025,6 +1038,8 @@ export default function AnalyticsReportsScreen() {
       });
       setProfitAiError(getAiErrorMessage(requestError.category, requestError.message));
     } finally {
+      reportAiGate.current.active = false;
+      reportAiGate.current.until = Date.now() + 60_000;
       if (profitAiAbortController.current === controller) setProfitAiLoading(false);
     }
   };

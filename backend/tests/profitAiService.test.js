@@ -109,6 +109,50 @@ test('profit analysis uses the centralized OpenRouter provider and preserves det
   assert.equal(result.latencyMs, 57);
 });
 
+test('profit prompt sends only the compact verified context when financial indicators are available', async () => {
+  const context = {
+    period: { from: '2026-01-01', to: '2026-01-31' },
+    selection: 'selected batch',
+    batchFilter: { batchId: 'batch-1', scope: 'selected batch only' },
+    financialIndicators: {
+      standingValueLessCosts: 450,
+      feedUsageCost: 500,
+      standingValueMarginPct: 31,
+      marketPriceSensitivity: { scenarios: [] },
+      totalRecordedCosts: 1000,
+    },
+    financialSummary: { rawRows: ['not needed by the model'] },
+    priceBasis: { source: 'official benchmark' },
+    growth: [{ pigIdentifier: 'PIG-001-001' }],
+    weightMeasurementProvenance: [{ source: 'raw history' }],
+    recordCounts: { sales: 2 },
+    missingFinancialInformation: ['duplicate limitation'],
+    limitations: ['Lifecycle costs are incomplete.'],
+    priceSource: 'Batangas benchmark',
+  };
+  let prompt;
+  await generateProfitAnalysis({
+    context,
+    requestProvider: async (options) => {
+      prompt = options.body.contents[0].parts[0].text;
+      return {
+        payload: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(makeStructuredAnalysis()) }] } }] },
+        provider: 'openrouter',
+      };
+    },
+  });
+  const verifiedContext = JSON.parse(prompt.split('Verified context: ').at(-1));
+  assert.deepEqual(verifiedContext, {
+    period: context.period,
+    selection: context.selection,
+    batchFilter: context.batchFilter,
+    financialIndicators: context.financialIndicators,
+    priceBasis: context.priceBasis,
+    limitations: context.limitations,
+    priceSource: context.priceSource,
+  });
+});
+
 test('profit response requires relevant references for every available analysis area', async () => {
   const context = { financialIndicators: {
     actualRevenue: 12_000,

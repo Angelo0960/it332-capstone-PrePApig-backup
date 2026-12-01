@@ -1,3 +1,4 @@
+import { reportAiRequestGuard } from '../middlewares/aiRequestGuard.js';
 import { getFinancialReport } from '../controllers/financialController.js';
 import * as reportController from '../controllers/reportController.js';
 import { generateAiProfitAnalysis } from '../controllers/profitAnalysisController.js';
@@ -9,7 +10,7 @@ const reportRouter = express.Router();
 reportRouter.use(authMiddleware);
 
 reportRouter.get('/financial', getFinancialReport);
-reportRouter.post('/ai-profit-analysis', generateAiProfitAnalysis);
+reportRouter.post('/ai-profit-analysis', reportAiRequestGuard, generateAiProfitAnalysis);
 
 reportRouter.get('/dashboard', reportController.getDashboardReport);
 
