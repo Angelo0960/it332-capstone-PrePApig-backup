@@ -4,7 +4,7 @@ import { requestAiProvider, getAiProviderCacheModel } from './aiProviderService.
 import { runCachedAiAnalysis } from './aiGovernanceService.js';
 
 const getApiKey = () => process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GEMINI_KEY || '';
-const extractText = (payload) => payload?.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('').trim() || '';
+const extractText = (payload) => payload?.candidates?.[0]?.content?.parts?.filter(part => part?.thought !== true).map((part) => part.text || '').join('').trim() || '';
 const parseJson = (text) => {
   try { return JSON.parse(text); } catch {
     const match = text.match(/\{[\s\S]*\}/);

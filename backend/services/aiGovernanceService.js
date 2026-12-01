@@ -13,6 +13,7 @@ const MODEL_BUDGETS = Object.freeze({
   'gemini-3.8-flash': Object.freeze({ rpm: 5, daily: 20 }),
   'gemini-3.6-flash': Object.freeze({ rpm: 4, daily: 16 }),
   'gemini-3.5-flash-lite': Object.freeze({ rpm: 12, daily: 400 }),
+  'gemma-4-26b-a4b-it': Object.freeze({ rpm: 4, daily: 16, tpm: 16_000, maxInputTokens: 16_000, maxOutputTokens: 4096 }),
   'gemma-4-31b-it': Object.freeze({ rpm: 30, daily: 14_400, tpm: 16_000, maxInputTokens: 16_000, maxOutputTokens: 32_768 }),
 });
 const SAFE_MESSAGES = Object.freeze({
@@ -95,6 +96,7 @@ export const getGeminiModelBudget = (model, environment = process.env) => {
     'gemini-3.6-flash': 'GEMINI_36_FLASH',
     'gemini-3.5-flash-lite': 'GEMINI_35_FLASH_LITE',
     'gemma-4-31b-it': 'GEMINI_GEMMA_4_31B',
+    'gemma-4-26b-a4b-it': 'GEMINI_GEMMA_4_26B',
   }[configuredModel];
   const readLimit = (suffix, fallback) => {
     const raw = String(environment?.[`${envPrefix}_${suffix}_LIMIT`] || '').trim();
@@ -110,7 +112,7 @@ export const getGeminiModelBudget = (model, environment = process.env) => {
   };
   const budget = {
     rpm: readLimit('RPM', modelBudget.rpm),
-    daily: readLimit(configuredModel === 'gemma-4-31b-it' ? 'RPD' : 'DAILY', modelBudget.daily),
+    daily: readLimit(configuredModel.startsWith('gemma-4-') ? 'RPD' : 'DAILY', modelBudget.daily),
   };
   if (modelBudget.tpm) {
     budget.tpm = readLimit('TPM', modelBudget.tpm);
@@ -121,7 +123,8 @@ export const getGeminiModelBudget = (model, environment = process.env) => {
 };
 
 const prepareGeminiRequestBody = (body, model, budget) => {
-  if (!String(model || '').toLowerCase().startsWith('gemma-4-31b')) return body;
+  const is26b = String(model || '').toLowerCase().startsWith('gemma-4-26b');
+  if (!is26b && !String(model || '').toLowerCase().startsWith('gemma-4-31b')) return body;
   const generation = body?.generationConfig || body?.generation_config || {};
   const existingMax = Number(generation.maxOutputTokens ?? generation.max_output_tokens);
   const maxOutputTokens = Number.isSafeInteger(existingMax) && existingMax > 0
@@ -129,6 +132,15 @@ const prepareGeminiRequestBody = (body, model, budget) => {
     : budget.maxOutputTokens;
   const generationConfig = { ...generation, maxOutputTokens };
   delete generationConfig.max_output_tokens;
+  if (is26b) {
+    // Use prompt-based JSON for this model; retain downstream validation.
+    delete generationConfig.responseJsonSchema;
+    delete generationConfig.response_json_schema;
+    delete generationConfig.responseMimeType;
+    delete generationConfig.response_mime_type;
+    delete generationConfig.thinkingConfig;
+    delete generationConfig.thinking_config;
+  }
   const requestBody = { ...body, generationConfig };
   delete requestBody.generation_config;
   return requestBody;
@@ -526,7 +538,7 @@ export const createAiGovernanceService = ({
             status: 'failed', providerStatus: response.status, errorCategory: failure.category, durationMs: now() - startedAt,
             inputTokens: payload?.usageMetadata?.promptTokenCount,
           }).catch(() => {});
-          safeLog(logger, 'warn', { event: 'gemini_request_failed', feature, model, requestId, attempt: attempt + 1, providerStatus: response.status, category: failure.category, durationMs: now() - startedAt });
+          safeLog(logger, 'warn', { event: 'gemini_request_failed', feature, model, requestId, attempt: attempt + 1, providerStatus: response.status, providerErrorStatus: /^[A-Z_]{1,60}$/.test(payload?.error?.status || '') ? payload.error.status : null, providerErrorCode: Number.isInteger(payload?.error?.code) ? payload.error.code : null, retryAfterSeconds: failure.retryAfterSeconds ?? null, category: failure.category, durationMs: now() - startedAt });
           const generation = requestBody?.generationConfig || requestBody?.generation_config;
           if (response.status === 400 && !structuredOutputDowngraded && generation && isUnsupportedStructuredOutput(payload)) {
             const downgradedGeneration = { ...generation };
@@ -554,7 +566,7 @@ export const createAiGovernanceService = ({
           throw new AiGovernanceError(failure.category, { providerStatus: response.status, retryAfterSeconds: failure.retryAfterSeconds, requestId });
         }
         if (typeof validateResponse === 'function') {
-          const text = payload?.candidates?.[0]?.content?.parts?.map((part) => part?.text || '').join('').trim() || '';
+          const text = payload?.candidates?.[0]?.content?.parts?.filter(part => part?.thought !== true).map((part) => part?.text || '').join('').trim() || '';
           let structured = null;
           try { structured = JSON.parse(text); } catch { /* Invalid JSON is a structured-response failure. */ }
           let isValid = false;
