@@ -3,8 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 export const AI_ANALYSIS_TTL_MS = 24 * 60 * 60 * 1000;
 export const AI_ANALYSIS_LOCK_LEASE_MS = 120_000;
 const DEFAULT_LOCK_WAIT_MS = 45_000;
-const DEFAULT_RETRIES = 1;
-const MAX_GEMINI_RETRIES = 1;
+const DEFAULT_RETRIES = 0;
+const MAX_GEMINI_RETRIES = 0;
 const MAX_RETRY_DELAY_MS = 30_000;
 // Extra headroom for count/usage metadata differences; this is an app-side heuristic, not a Google quota guarantee.
 const GEMINI_TOKEN_COUNT_SAFETY_MARGIN = 256;
@@ -549,7 +549,7 @@ export const createAiGovernanceService = ({
             requestBody = { ...requestBody, generationConfig: downgradedGeneration };
             delete requestBody.generation_config;
             structuredOutputDowngraded = true;
-            if (attempt + 1 >= maxAttempts) maxAttempts = attempt + 2;
+            
             safeLog(logger, 'warn', { event: 'gemini_structured_output_downgraded', feature, model, requestId, providerStatus: response.status, validationRequired: typeof validateResponse === 'function' });
             continue;
           }
