@@ -234,7 +234,7 @@ const generateProfitAnalysisUncached = async ({ context, signal, fetchImpl = fet
   let result;
   try {
     result = requestGemini
-      ? await requestGemini({ model, feature: 'profit_analysis', apiKey, fetchImpl, signal, timeoutMs: 30_000, maxRetries: 1, body, validateResponse })
+      ? await requestGemini({ model, feature: 'profit_analysis', apiKey, fetchImpl, signal, timeoutMs: 30_000, maxRetries: 0, body, validateResponse })
       : await requestProvider({ feature: 'profit_analysis', model, apiKey, fetchImpl, signal, body, validateResponse });
   } catch (error) {
     if (error && typeof error === 'object') {
