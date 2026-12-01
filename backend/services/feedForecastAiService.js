@@ -166,7 +166,10 @@ const generateFeedForecastAnalysisUncached = async ({ forecast, feedStocks = nul
     'Use only the supplied historical and forecast values. Do not invent measurements, prices, causes, or farm conditions.',
     'Treat the uploaded historical feed data as the active dataset for this analysis. Do not replace its values with invented measurements.',
     'The backend has already calculated the quantities, bag equivalents, costs, and stock comparisons. Its reconciliation status indicates whether the plan is complete; backend figures are authoritative.',
-    'Interpret the direction, uncertainty, and operational meaning of those calculated results. Do not calculate, change, round, or restate any numerical figure in your prose.',
+    'Start the analysis by interpreting the forecast itself: compare recent history with the forecast direction and uncertainty where supported, and explain the practical meaning before mentioning stock coverage.',
+    'Keep analysis to one or two short sentences. Then give one concise suggestion that follows from the interpretation; do not repeat the analysis.',
+    'Keep actions to at most three brief items, and include limitations only when they materially affect the decision.',
+    'Do not calculate, change, round, or restate any numerical figure in your prose.',
     'Do not include digits, currency amounts, percentages, dates, bag counts, feed-code identifiers, or numbers written as words in analysis, suggestion, actions, or limitations. The application displays authoritative figures separately.',
     'If the reconciliation status is partial, explain that the overall plan is incomplete and ask the farmer to verify the missing feed history before acting on the total.',
     'Use the supplied explicit ration-code-to-feed-stage mapping to interpret each forecast with its matching recorded feed stock. Do not infer any other mappings.',
@@ -174,7 +177,7 @@ const generateFeedForecastAnalysisUncached = async ({ forecast, feedStocks = nul
     'Recommend buying only when the backend-calculated per-stage shortfall supports it. If stock or forecast data is unavailable, say it is unavailable and recommend verifying records rather than assuming zero.',
     'Do not replace recorded feed, inventory, expense, financial, or FCR calculations with this planning analysis.',
     'Return JSON only in this exact shape:',
-    '{"analysis":"short qualitative interpretation without figures","suggestion":"qualitative planning suggestion without figures","riskLevel":"low|medium|high|unknown","actions":["qualitative action without figures"],"limitations":["qualitative limitation without figures"]}',
+    '{"analysis":"one or two short sentences interpreting the trend first, then stock coverage","suggestion":"one concise next step based on the interpretation","riskLevel":"low|medium|high|unknown","actions":["up to three short qualitative actions without figures"],"limitations":["brief material limitation without figures"]}',
     `Authoritative forecast and calculation data: ${JSON.stringify({ dataType: forecast.dataType, reconciliationStatus: forecast.reconciliationStatus, historicalSummary: forecast.historicalSummary, history: forecast.history, forecast: forecast.forecast, rationForecasts: forecast.rationForecasts, calculatedMetrics: forecast.calculatedMetrics, evaluation: forecast.evaluation, provenance: forecast.provenance, stockContext: deterministicStockContext })}`,
   ].join('\n');
 
@@ -195,8 +198,8 @@ const generateFeedForecastAnalysisUncached = async ({ forecast, feedStocks = nul
     analysis: structured.analysis,
     suggestion: structured.suggestion,
     riskLevel: String(structured.riskLevel).toLowerCase(),
-    actions: structured.actions.slice(0, 5),
-    limitations: structured.limitations.slice(0, 6),
+    actions: structured.actions.slice(0, 3),
+    limitations: structured.limitations.slice(0, 2),
     stockContext: deterministicStockContext,
     generatedAt: new Date().toISOString(),
   };
@@ -210,7 +213,7 @@ export const generateFeedForecastAnalysis = async ({ ownerId, cacheScope, foreca
     feature: 'feed_forecast',
     model: getAiProviderCacheModel(),
     cacheScope: scope,
-    promptVersion: 'feed-forecast-v4-openrouter-primary',
+    promptVersion: 'feed-forecast-v5-trend-first-concise',
     sourceData: { forecast, feedStocks, stockContext },
     generate: () => generateFeedForecastAnalysisUncached({ forecast, feedStocks, stockContext, fetchImpl, requestProviderImpl }),
   });
