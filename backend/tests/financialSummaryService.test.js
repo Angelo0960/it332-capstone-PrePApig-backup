@@ -256,6 +256,7 @@ test('financial report endpoint persists and returns the backend-computed summar
   assert.equal(responseBody.data.financialSummary.standingValue, 416874.01);
   assert.equal(responseBody.data.financialSummary.standingValueLessCosts, 319294.9);
   assert.equal(responseBody.data.financialSummary.storedAt, storage.snapshot.updated_at);
+  assert.equal(responseBody.data.snapshotStored, true);
   assert.equal(storage.snapshot.owner_id, 'owner-1');
   assert.ok(storage.queries.some(([, field, value]) => field === 'owner_id' && value === 'owner-1'));
 });
@@ -327,8 +328,14 @@ test('returns a generic client-safe error for a missing non-snapshot source tabl
   assert.equal(responseBody.message, 'Financial report could not be generated. Please try again.');
 });
 
-test('returns snapshot migration guidance only when the snapshot table is missing', async () => {
-  const rows = { pig_batches: [], harvest_sales: [], expenses: [], feed_records: [], vaccination_records: [] };
+test('serves calculated financial data when the optional snapshot table is missing', async () => {
+  const rows = {
+    pig_batches: [],
+    harvest_sales: [{ id: 'sale-1', sale_date: '2026-11-03', revenue: '125.00', batch_id: null }],
+    expenses: [],
+    feed_records: [],
+    vaccination_records: [],
+  };
   const storage = {
     from(table) {
       const query = {
@@ -358,11 +365,15 @@ test('returns snapshot migration guidance only when the snapshot table is missin
     json(body) { responseBody = body; return this; },
   };
   await handler({ user: { id: 'owner-1' }, query: {} }, response);
-  assert.equal(statusCode, 503);
-  assert.match(responseBody.message, /20261129_financial_report_snapshots\.sql/);
+  assert.equal(statusCode, 200);
+  assert.equal(responseBody.success, true);
+  assert.equal(responseBody.data.actualRevenue, 125);
+  assert.equal(responseBody.data.financialSummary.actualRevenue, 125);
+  assert.equal(responseBody.data.financialSummary.recordedProfit, 125);
+  assert.equal(responseBody.data.snapshotStored, false);
 });
 
-test('returns financial cost-breakdown migration guidance when snapshot columns are missing', async () => {
+test('serves calculated financial data when snapshot cost-breakdown columns are missing', async () => {
   const rows = { harvest_sales: [], expenses: [], feed_records: [], vaccination_records: [], pig_batches: [] };
   const missingColumn = Object.assign(
     new Error("Could not find the 'total_operating_costs' column of 'financial_report_snapshots' in the schema cache"),
@@ -391,8 +402,10 @@ test('returns financial cost-breakdown migration guidance when snapshot columns 
     json(body) { responseBody = body; return this; },
   };
   await handler({ user: { id: 'owner-1' }, query: {} }, response);
-  assert.equal(statusCode, 503);
-  assert.match(responseBody.message, /20261130_financial_cost_breakdown\.sql/);
+  assert.equal(statusCode, 200);
+  assert.equal(responseBody.success, true);
+  assert.equal(responseBody.data.financialSummary.actualRevenue, 0);
+  assert.equal(responseBody.data.snapshotStored, false);
 });
 
 test('rejects invalid financial-summary price inputs before querying storage', async () => {

@@ -7,7 +7,6 @@ export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 export const OPENROUTER_DEFAULT_PRESET = '@preset/prep-a-pig';
 export const GEMINI_DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 const DEFAULT_TIMEOUT_MS = 30_000;
-const DEFAULT_MAX_RETRIES = 1;
 const DEFAULT_RETRY_BASE_DELAY_MS = 400;
 const MAX_RETRY_DELAY_MS = 5_000;
 
@@ -76,7 +75,7 @@ export const classifyOpenRouterFailure = ({ status = null, payload = null, error
   else if (status === 402) category = 'billing';
   else if (status === 403 || /forbidden|permission denied/.test(text)) category = 'permission';
   else if (status === 404) category = 'provider_not_found';
-  else if (status === 429) { category = 'quota_rpm'; retryable = true; }
+  else if (status === 429) category = 'quota_rpm';
   else if (status === 408 || error?.name === 'TimeoutError') { category = 'timeout'; retryable = true; }
   else if (error?.name === 'AbortError') category = 'cancelled';
   else if (status != null && status >= 500) { category = 'provider_error'; retryable = true; }
@@ -146,33 +145,12 @@ const geminiContentsToMessages = (body = {}) => {
   return messages;
 };
 
-const getJsonResponseFormat = (body = {}, feature = 'prep_a_pig_analysis') => {
+const getJsonResponseFormat = (body = {}) => {
   const generation = body.generationConfig || body.generation_config || {};
   const schema = generation.responseJsonSchema || generation.response_json_schema;
-  if (schema) {
-    const makeStrict = (value) => {
-      if (Array.isArray(value)) return value.map(makeStrict);
-      if (!value || typeof value !== 'object') return value;
-      const output = Object.fromEntries(Object.entries(value).map(([key, child]) => [key, makeStrict(child)]));
-      if (output.type === 'object') {
-        output.additionalProperties = false;
-        if (output.properties) output.required = Object.keys(output.properties);
-      }
-      return output;
-    };
-    return {
-      type: 'json_schema',
-      json_schema: {
-        name: String(feature).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'prep_a_pig_analysis',
-        strict: true,
-        schema: makeStrict(schema),
-      },
-    };
-  }
-  if (generation.responseMimeType === 'application/json' || generation.response_mime_type === 'application/json') {
-    return { type: 'json_object' };
-  }
-  return null;
+  const requestsJson = generation.responseMimeType === 'application/json'
+    || generation.response_mime_type === 'application/json';
+  return schema || requestsJson ? { type: 'json_object' } : null;
 };
 
 export const parseStructuredJson = (value) => {
@@ -303,7 +281,7 @@ export const createAiProviderService = ({
     const messages = geminiContentsToMessages(body);
     if (!messages.length) throw new AiProviderError('invalid_request', { model, requestId });
 
-    const responseFormat = getJsonResponseFormat(body, feature);
+    const responseFormat = getJsonResponseFormat(body);
     const requestBody = {
       ...(responseFormat ? { response_format: responseFormat } : {}),
       model,
@@ -314,11 +292,10 @@ export const createAiProviderService = ({
         require_parameters: true,
       },
     };
-    let jsonObjectFallback = false;
     let retryCount = 0;
     let lastFailure;
     while (retryCount <= maxRetries) {
-      const attemptNumber = retryCount + (jsonObjectFallback ? 2 : 1);
+      const attemptNumber = retryCount + 1;
       const startedAt = now();
       const controller = new AbortController();
       const abortFromCaller = () => controller.abort(signal.reason);
@@ -337,34 +314,6 @@ export const createAiProviderService = ({
         try { payload = responseText ? JSON.parse(responseText) : null; } catch { payload = null; }
         if (!response.ok) {
           const failure = classifyOpenRouterFailure({ status, payload, retryAfter: response.headers?.get?.('retry-after') });
-          const upstreamText = [payload?.error?.code, payload?.error?.type, payload?.error?.message].filter(Boolean).join(' ').toLowerCase();
-          const schemaUnsupported = responseFormat?.type === 'json_schema'
-            && !jsonObjectFallback
-            && /response[_ -]?format|json[_ -]?schema|structured output/.test(upstreamText)
-            && /unsupported|not supported|does not support|not available/.test(upstreamText);
-          const noCompatibleSchemaEndpoint = responseFormat?.type === 'json_schema'
-            && !jsonObjectFallback
-            && status === 404
-            && /no endpoints found.*requested parameters|no endpoints.*handle.*parameters/.test(upstreamText);
-          if (schemaUnsupported || noCompatibleSchemaEndpoint) {
-            jsonObjectFallback = true;
-            requestBody.response_format = { type: 'json_object' };
-            // `require_parameters` can cause OpenRouter to return 404 when no free
-            // endpoint supports strict JSON Schema. Keep the zero-price cap, but
-            // let the endpoint attempt JSON mode; the application still validates
-            // every parsed result against its feature schema before returning it.
-            delete requestBody.provider.require_parameters;
-            safeLog(logger, 'warn', {
-              event: 'ai_provider_schema_mode_downgraded',
-              provider: 'openrouter',
-              feature,
-              model,
-              requestId,
-              providerStatus: status,
-              reason: noCompatibleSchemaEndpoint ? 'no_compatible_json_schema_endpoint' : 'json_schema_unsupported',
-            });
-            continue;
-          }
           lastFailure = new AiProviderError(failure.category, {
             provider: 'openrouter', model, providerStatus: status, retryAfterSeconds: failure.retryAfterSeconds, requestId,
           });
@@ -441,7 +390,6 @@ export const createAiProviderService = ({
     fetchImpl = fetch,
     signal,
     timeoutMs,
-    maxRetries,
     storage,
   } = {}) => {
     if (!feature || !body || typeof body !== 'object') throw new AiProviderError('invalid_request');
@@ -449,14 +397,8 @@ export const createAiProviderService = ({
     const config = getAiProviderConfig(environment);
     const attemptTimeoutMs = readPositiveInteger(timeoutMs ?? environment.AI_REQUEST_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, 120_000);
     const totalTimeoutMs = readPositiveInteger(environment.AI_TOTAL_TIMEOUT_MS, 90_000, 180_000);
-    const retryValue = maxRetries ?? environment.AI_MAX_RETRIES;
-    const retries = String(retryValue ?? '').trim() && Number.isSafeInteger(Number(retryValue))
-      ? Math.min(3, Math.max(0, Number(retryValue)))
-      : DEFAULT_MAX_RETRIES;
-    const geminiRetryValue = environment.GEMINI_MAX_RETRIES;
-    const geminiRetries = String(geminiRetryValue ?? '').trim() && Number.isSafeInteger(Number(geminiRetryValue))
-      ? Math.min(1, Math.max(0, Number(geminiRetryValue)))
-      : Math.min(1, retries);
+    const retries = 0;
+    const geminiRetries = 0;
     const retryBaseDelayMs = readPositiveInteger(environment.AI_RETRY_BASE_DELAY_MS, DEFAULT_RETRY_BASE_DELAY_MS, MAX_RETRY_DELAY_MS);
     const geminiModel = getGeminiModel(model || environment.GEMINI_MODEL);
     const geminiKey = String(apiKey || getGeminiApiKey(environment)).trim();

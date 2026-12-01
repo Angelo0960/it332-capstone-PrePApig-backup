@@ -130,7 +130,7 @@ test('uses Gemini as a directly selected primary provider without re-entering fa
   assert.equal(geminiCalls, 1);
 });
 
-test('translates module JSON schema into strict OpenRouter structured output', async () => {
+test('sends JSON-object mode for schema-backed OpenRouter calls and validates the result in-app', async () => {
   let requestBody;
   const service = makeService();
   await service.request(requestArgs({
@@ -150,15 +150,12 @@ test('translates module JSON schema into strict OpenRouter structured output', a
       return okRouterResponse('resolved/schema-model');
     },
   }));
-  assert.equal(requestBody.response_format.type, 'json_schema');
-  assert.equal(requestBody.response_format.json_schema.strict, true);
-  assert.equal(requestBody.response_format.json_schema.name, 'test_feature');
+  assert.deepEqual(requestBody.response_format, { type: 'json_object' });
   assert.deepEqual(requestBody.provider, { max_price: { prompt: 0, completion: 0 }, require_parameters: true });
-  assert.equal(requestBody.response_format.json_schema.schema.additionalProperties, false);
-  assert.deepEqual(requestBody.response_format.json_schema.schema.required, ['summary', 'items']);
+  assert.equal(Object.hasOwn(requestBody.response_format, 'json_schema'), false);
 });
 
-test('downgrades unsupported strict schema routing to validated JSON mode without relaxing free-price limits', async () => {
+test('does not issue a second OpenRouter request to downgrade unsupported schema mode', async () => {
   const requests = [];
   let validatedResponse;
   const service = makeService();
@@ -176,19 +173,14 @@ test('downgrades unsupported strict schema routing to validated JSON mode withou
     },
     fetchImpl: async (_url, options) => {
       requests.push(JSON.parse(options.body));
-      return requests.length === 1
-        ? new Response(JSON.stringify({ error: { message: 'No endpoints found that can handle the requested parameters', code: 404 } }), { status: 404 })
-        : okRouterResponse();
+      return okRouterResponse();
     },
   }));
 
-  assert.equal(requests.length, 2);
-  assert.equal(requests[0].response_format.type, 'json_schema');
-  assert.equal(requests[0].provider.require_parameters, true);
-  assert.deepEqual(requests[1].response_format, { type: 'json_object' });
-  assert.equal(Object.hasOwn(requests[1].provider, 'require_parameters'), false);
-  assert.deepEqual(requests[1].provider.max_price, { prompt: 0, completion: 0 });
-  assert.equal(requests[1].model, '@preset/prep-a-pig');
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].response_format, { type: 'json_object' });
+  assert.deepEqual(requests[0].provider, { max_price: { prompt: 0, completion: 0 }, require_parameters: true });
+  assert.equal(requests[0].model, '@preset/prep-a-pig');
   assert.deepEqual(validatedResponse, { analysis: 'verified' });
   assert.equal(result.payload.candidates[0].content.parts[0].text, '{"analysis":"verified"}');
 });
@@ -215,10 +207,10 @@ test('rejects fallback JSON that fails the feature response validator', async ()
       return new Response(JSON.stringify({ choices: [{ message: { content: '{"analysis":42}' } }] }), { status: 200 });
     },
   })), (error) => error.category === 'fallback_unavailable');
-  assert.equal(calls, 4);
+  assert.equal(calls, 1);
 });
 
-test('falls back after bounded OpenRouter retries exhaust on malformed JSON', async () => {
+test('falls back after one OpenRouter response with malformed JSON', async () => {
   let calls = 0;
   let fallbackCalls = 0;
   const service = makeService(baseEnvironment, {
@@ -231,13 +223,13 @@ test('falls back after bounded OpenRouter retries exhaust on malformed JSON', as
       return new Response(JSON.stringify({ choices: [{ message: { content: 'not valid JSON' } }] }), { status: 200 });
     },
   }));
-  assert.equal(calls, 3);
+  assert.equal(calls, 1);
   assert.equal(fallbackCalls, 1);
   assert.equal(result.provider, 'gemini');
   assert.equal(result.fallbackReason, 'invalid_json');
 });
 
-test('falls back after bounded OpenRouter retries exhaust on schema-invalid JSON', async () => {
+test('falls back after one schema-invalid OpenRouter response', async () => {
   let openRouterCalls = 0;
   let fallbackCalls = 0;
   const service = makeService(baseEnvironment, {
@@ -250,7 +242,7 @@ test('falls back after bounded OpenRouter retries exhaust on schema-invalid JSON
       return new Response(JSON.stringify({ choices: [{ message: { content: '{"analysis":"partial"}' } }] }), { status: 200 });
     },
   }));
-  assert.equal(openRouterCalls, 3);
+  assert.equal(openRouterCalls, 1);
   assert.equal(fallbackCalls, 1);
   assert.equal(result.provider, 'gemini');
   assert.equal(result.fallbackReason, 'schema_validation');
@@ -296,7 +288,7 @@ test('falls back for OpenRouter authentication, billing, permission, and model-u
   }
 });
 
-test('falls back after bounded OpenRouter retries exhaust on rate limits and server errors', async () => {
+test('falls back once for OpenRouter rate limits and server errors without retrying', async () => {
   for (const status of [429, 500, 503]) {
     let openRouterCalls = 0;
     let geminiCalls = 0;
@@ -309,13 +301,13 @@ test('falls back after bounded OpenRouter retries exhaust on rate limits and ser
         return new Response(JSON.stringify({ error: { message: 'provider unavailable' } }), { status });
       },
     }));
-    assert.equal(openRouterCalls, 3);
+    assert.equal(openRouterCalls, 1);
     assert.equal(geminiCalls, 1);
     assert.equal(result.provider, 'gemini');
   }
 });
 
-test('falls back after bounded OpenRouter retries exhaust on network failures', async () => {
+test('falls back after one OpenRouter network failure', async () => {
   let openRouterCalls = 0;
   let geminiCalls = 0;
   const service = makeService(baseEnvironment, {
@@ -324,31 +316,34 @@ test('falls back after bounded OpenRouter retries exhaust on network failures', 
   const result = await service.request(requestArgs({
     fetchImpl: async () => { openRouterCalls += 1; throw new TypeError('private socket failure'); },
   }));
-  assert.equal(openRouterCalls, 3);
+  assert.equal(openRouterCalls, 1);
   assert.equal(geminiCalls, 1);
   assert.equal(result.provider, 'gemini');
   assert.equal(result.fallbackReason, 'network');
 });
 
-test('retries a 429 with bounded backoff and returns the resolved model', async () => {
+test('respects OpenRouter 429 and falls back to Gemini without retrying the rate-limited request', async () => {
   const delays = [];
-  const service = makeService(baseEnvironment, { sleep: async (ms) => delays.push(ms) });
+  let geminiCalls = 0;
+  const service = makeService(baseEnvironment, {
+    sleep: async (ms) => delays.push(ms),
+    requestGemini: async () => { geminiCalls += 1; return geminiResponse(); },
+  });
   let calls = 0;
   const result = await service.request(requestArgs({
     fetchImpl: async () => {
       calls += 1;
-      return calls === 1
-        ? new Response(JSON.stringify({ error: { message: 'slow down' } }), { status: 429, headers: { 'retry-after': '0.05' } })
-        : okRouterResponse('resolved/second-model');
+      return new Response(JSON.stringify({ error: { message: 'slow down' } }), { status: 429, headers: { 'retry-after': '0.05' } });
     },
   }));
-  assert.equal(calls, 2);
-  assert.equal(delays.length, 1);
-  assert.equal(delays[0] <= 5000, true);
-  assert.equal(result.model, 'resolved/second-model');
+  assert.equal(calls, 1);
+  assert.equal(delays.length, 0);
+  assert.equal(geminiCalls, 1);
+  assert.equal(result.provider, 'gemini');
+  assert.equal(result.fallbackReason, 'quota_rpm');
 });
 
-test('falls back to Gemini after bounded OpenRouter attempt timeouts', async () => {
+test('falls back to Gemini after one OpenRouter timeout', async () => {
   let openRouterCalls = 0;
   let fallbackCalls = 0;
   const service = makeService({ ...baseEnvironment, AI_TOTAL_TIMEOUT_MS: '2000' }, {
@@ -367,7 +362,7 @@ test('falls back to Gemini after bounded OpenRouter attempt timeouts', async () 
       });
     },
   }));
-  assert.equal(openRouterCalls, 3);
+  assert.equal(openRouterCalls, 1);
   assert.equal(fallbackCalls, 1);
   assert.equal(result.provider, 'gemini');
   assert.equal(result.fallbackReason, 'timeout');
@@ -417,19 +412,30 @@ test('does not retry invalid requests or transfer their context to Gemini', asyn
   assert.equal(fallbackCalls, 0);
 });
 
-test('rejects empty and malformed successful responses safely and retries a transient 5xx', async () => {
-  let attempts = 0;
-  const service = makeService(baseEnvironment);
+test('uses one Gemini fallback after an OpenRouter 503 and does not retry the failure', async () => {
+  let openRouterCalls = 0;
+  let geminiCalls = 0;
+  const service = makeService(baseEnvironment, {
+    requestGemini: async (options) => {
+      geminiCalls += 1;
+      assert.equal(options.maxRetries, 0);
+      return geminiResponse();
+    },
+  });
   const result = await service.request(requestArgs({
+    maxRetries: 2,
     fetchImpl: async () => {
-      attempts += 1;
-      if (attempts === 1) return new Response('upstream unavailable', { status: 502, headers: { 'content-type': 'text/plain' } });
-      return okRouterResponse();
+      openRouterCalls += 1;
+      return new Response('upstream unavailable', { status: 503, headers: { 'content-type': 'text/plain' } });
     },
   }));
-  assert.equal(attempts, 2);
-  assert.equal(result.provider, 'openrouter');
+  assert.equal(openRouterCalls, 1);
+  assert.equal(geminiCalls, 1);
+  assert.equal(result.provider, 'gemini');
+  assert.equal(result.fallbackReason, 'provider_error');
+});
 
+test('rejects empty successful responses without retrying or exposing upstream text', async () => {
   const noTextService = makeService({ ...baseEnvironment, AI_FALLBACK_PROVIDER: 'none' }, {
     requestGemini: async () => { throw new Error('must not call'); },
   });
@@ -458,7 +464,13 @@ test('returns a safe unavailable error and logs both failures when Gemini fallba
   const logger = Object.fromEntries(['info', 'warn', 'error'].map((level) => [level, (message) => entries.push(message)]));
   const service = makeService(baseEnvironment, {
     logger,
-    requestGemini: async () => { geminiCalls += 1; throw Object.assign(new Error('private Gemini detail'), { category: 'network', provider: 'gemini', model: 'gemma-4-31b-it' }); },
+    requestGemini: async (options) => {
+      geminiCalls += 1;
+      assert.equal(options.maxRetries, 0);
+      throw Object.assign(new Error('private Gemini detail'), {
+        category: 'network', providerStatus: 503, provider: 'gemini', model: 'gemma-4-31b-it',
+      });
+    },
   });
   await assert.rejects(service.request(requestArgs({
     fetchImpl: async () => { openRouterCalls += 1; return new Response(JSON.stringify({ error: { message: 'private OpenRouter detail' } }), { status: 402 }); },

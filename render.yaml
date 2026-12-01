@@ -33,8 +33,6 @@ services:
         value: "30000"
       - key: AI_TOTAL_TIMEOUT_MS
         value: "90000"
-      - key: AI_MAX_RETRIES
-        value: "1"
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
@@ -49,8 +47,6 @@ services:
         value: "16000"
       - key: GEMINI_GEMMA_4_31B_MAX_OUTPUT_TOKENS
         value: "32768"
-      - key: GEMINI_MAX_RETRIES
-        value: "1"
       - key: SERPER_API_KEY
         sync: false
       - key: GOOGLE_SEARCH_API_KEY

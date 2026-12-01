@@ -113,7 +113,17 @@ export const createFinancialReportHandler = (storageOverride = null) => async (r
             priceSource,
             summary,
         });
-        const snapshot = await saveFinancialSnapshot(storage, snapshotRecord);
+        let snapshot = snapshotRecord;
+        let snapshotStored = false;
+        try {
+            snapshot = await saveFinancialSnapshot(storage, snapshotRecord);
+            snapshotStored = true;
+        } catch (snapshotError) {
+            console.warn('Financial snapshot persistence unavailable; serving calculated summary', {
+                code: snapshotError?.code || null,
+                name: snapshotError?.name || 'Error',
+            });
+        }
 
         const months = new Map();
         const month = (date) => {
@@ -166,6 +176,7 @@ export const createFinancialReportHandler = (storageOverride = null) => async (r
             recordedExpenses: summary.recordedExpenses,
             recordedProfit: summary.recordedProfit,
             financialSummary: financialSummaryFromSnapshot(snapshot),
+            snapshotStored,
             expenseCount: expenseRecords.length,
             expenseRecords,
             expenseBreakdown: [...expenseBreakdown.entries()]
