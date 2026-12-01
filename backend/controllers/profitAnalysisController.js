@@ -160,7 +160,7 @@ const generateAiProfitAnalysis = async (req, res) => {
     ]);
     const salesAvailable = salesResult.error === null;
     const sales = salesResult.data;
-    const { expenses, feedRecords: feeds, vaccinationRecords: vaccinations } = costRecords;
+    const { expenses, feedRecords: feeds, vaccinationRecords: vaccinations, inventoryPurchases } = costRecords;
     currentStage = 'build_deterministic_analysis';
     if (!batches.length) {
       return res.status(200).json({ success: true, available: false, message: 'No pig-batch records are available for this selection.', limitations: ['No pig batch is available for standing-value analysis.'] });
@@ -174,6 +174,7 @@ const generateAiProfitAnalysis = async (req, res) => {
       sales,
       salesAvailable,
       expenses,
+      inventoryPurchases,
       feedRecords: feeds,
       vaccinationRecords: vaccinations,
       batches,
@@ -187,6 +188,10 @@ const generateAiProfitAnalysis = async (req, res) => {
       actualRevenue: summary.actualRevenue,
       recordedExpenses: summary.recordedExpenses,
       inventoryPurchaseExpenditure: summary.inventoryPurchaseExpenditure,
+      feedPurchaseExpenditure: summary.feedPurchaseExpenditure,
+      vaccineRestockingExpenditure: summary.vaccineRestockingExpenditure,
+      inventoryPurchaseTransactionCount: summary.inventoryPurchaseTransactionCount,
+      missingInventoryPurchaseAmountCount: summary.missingInventoryPurchaseAmountCount,
       operationalRecordedExpenses: summary.operationalRecordedExpenses,
       pigAcquisitionCost: summary.pigAcquisitionCost,
       feedUsageCost: summary.feedUsageCost,
@@ -252,6 +257,9 @@ const generateAiProfitAnalysis = async (req, res) => {
           operationalRecordedExpensesPhp: summary.operationalRecordedExpenses,
           feedUsageCostPhp: summary.feedUsageCost,
           vaccineUsageCostPhp: summary.vaccineUsageCost,
+          feedPurchaseExpenditurePhp: summary.feedPurchaseExpenditure,
+          vaccineRestockingExpenditurePhp: summary.vaccineRestockingExpenditure,
+          inventoryPurchaseTransactionCount: summary.inventoryPurchaseTransactionCount,
         },
         totalRecordedCostsPhp: summary.totalRecordedCosts,
         estimatedStandingValuePhp: summary.standingValue,
@@ -260,7 +268,13 @@ const generateAiProfitAnalysis = async (req, res) => {
       priceBasis: summary.priceBasis,
       growth,
       weightMeasurementProvenance,
-      recordCounts: { sales: salesAvailable ? sales.length : null, expenses: expenses.length, feedUsage: feeds.length, vaccinations: vaccinations.length },
+      recordCounts: {
+        sales: salesAvailable ? sales.length : null,
+        expenses: expenses.length + inventoryPurchases.length,
+        inventoryPurchases: inventoryPurchases.length,
+        feedUsage: feeds.length,
+        vaccinations: vaccinations.length,
+      },
       missingFinancialInformation: limitations,
       limitations,
       priceSource: selectedPrice !== null ? String(priceSource || 'user-selected local price').slice(0, 100) : null,

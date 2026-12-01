@@ -10,6 +10,7 @@ import { getUserCacheKey } from '../utils/cache.js';
 import { buildBatchDisplayNames } from '../utils/batchNames.js';
 import { shouldDisplayRecordNote } from '../utils/recordNotes.js';
 import { useConfirmation } from '../components/ConfirmationDialog.jsx';
+import { notifyFinancialDataChanged } from '../utils/financialRefresh.js';
 // ────────────────────────────────────────────────────────────────
 
 const DEFAULT_LIVEWEIGHT_PRICE_PER_KG = 170;
@@ -123,7 +124,7 @@ export default function BatchPigsScreen() {
         } else {
           await fetchPigs();
         }
-        if (!json.queued) window.dispatchEvent(new Event('prepapig:financial-data-changed'));
+        if (!json.queued) notifyFinancialDataChanged();
         setShowAddModal(false);
         setNewPig({ weight: '', health_status: 'Healthy', notes: '' });
       } else {
@@ -180,7 +181,7 @@ export default function BatchPigsScreen() {
           const cachedBatch = JSON.parse(localStorage.getItem(batchCacheKey) || '{}');
           localStorage.setItem(batchCacheKey, JSON.stringify({ ...cachedBatch, ...json.batch, displayName: batchName }));
         }
-        if (!json.queued) window.dispatchEvent(new Event('prepapig:financial-data-changed'));
+        if (!json.queued) notifyFinancialDataChanged();
         setShowEditModal(false);
         setEditingPig(null);
         setEditPig({ weight: '', notes: '' });
@@ -214,7 +215,7 @@ export default function BatchPigsScreen() {
         } else {
           await fetchPigs();
         }
-        if (!json.queued) window.dispatchEvent(new Event('prepapig:financial-data-changed'));
+        if (!json.queued) notifyFinancialDataChanged();
       } else {
         throw new Error(json.message);
       }
@@ -251,7 +252,7 @@ export default function BatchPigsScreen() {
       });
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.message || 'Failed to record batch sale');
-      window.dispatchEvent(new Event('prepapig:financial-data-changed'));
+      notifyFinancialDataChanged();
       setShowSellModal(false);
       setSaleForm({ sale_date: new Date().toISOString().slice(0, 10), revenue: '', buyer: '', notes: '' });
       alert(json.needsReview

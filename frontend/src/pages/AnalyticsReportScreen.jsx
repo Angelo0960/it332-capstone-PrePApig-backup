@@ -33,6 +33,7 @@ import {
 import backgroundImage from '../../src/assets/Gemini_Generated_Image_o4e5bbo4e5bbo4e5.webp';
 import BottomNav from '../components/BottomNav';
 import ProfitAnalysisView from '../components/ProfitAnalysisView.jsx';
+import InventoryPurchaseBreakdown from '../components/InventoryPurchaseBreakdown.js';
 // ─── IMPORT FROM CENTRAL api.js ───────────────────────────────
 import { API_BASE, getAuthHeaders } from '../api.js';
 import { formatCurrency, formatPricePerKg } from '../utils/formatters.js';
@@ -41,6 +42,14 @@ import { buildBatchDisplayNames } from '../utils/batchNames.js';
 import { shouldResetFeedForecastAi } from '../utils/feedForecastAiState.js';
 import { getAiErrorMessage } from '../utils/aiErrorMessages.js';
 import { isCurrentAiRequest } from '../utils/aiRequestState.js';
+import {
+  requestFinancialReport,
+  subscribeToFinancialDataChanges,
+} from '../utils/financialRefresh.js';
+import {
+  buildFinancialReportScope,
+  getFinancialDataForScope,
+} from '../utils/financialReportScope.js';
 
 // ────────────────────────────────────────────────────────────────
 
@@ -94,9 +103,11 @@ export default function AnalyticsReportsScreen() {
   const [feedRecords, setFeedRecords] = useState([]);
   const [vaccinationRecords, setVaccinationRecords] = useState([]);
   const [expenses, setExpenses] = useState([]);
-  const [financial, setFinancial] = useState(null);
-  const [financialLoading, setFinancialLoading] = useState(false);
-  const [financialError, setFinancialError] = useState(null);
+  const [financialResult, setFinancialResult] = useState({ scopeKey: null, data: null });
+  const [financialRequestState, setFinancialRequestState] = useState({
+    scopeKey: null, loading: false, error: null,
+  });
+  const [financialRefreshKey, setFinancialRefreshKey] = useState(0);
   const [feedStock, setFeedStock] = useState([]);
   const [feedForecast, setFeedForecast] = useState(null);
   const [feedForecastError, setFeedForecastError] = useState(null);
@@ -146,6 +157,32 @@ export default function AnalyticsReportsScreen() {
 
 
   const getDateQuery = () => getReportDateQuery(dateRange);
+  const financialBatch = selectedBatch === 'All Batches'
+    ? null
+    : batches.find((row) => row.batch_code === selectedBatch);
+  const financialScopeReady = selectedBatch === 'All Batches' || Boolean(financialBatch?.id);
+  const financialPricePoint = pricePoints.find((point) => point.location === selectedPriceLocation);
+  const financialSelectedPrice = Number(financialPricePoint?.pricePhpPerKg);
+  const financialReferencePrice = Number(pigPriceReference?.pricePhpPerKg);
+  const financialScope = financialScopeReady ? buildFinancialReportScope({
+    apiBase: API_BASE,
+    ownerKey: getUserCacheKey(),
+    ...Object.fromEntries(new URLSearchParams(getDateQuery())),
+    batchId: financialBatch?.id || null,
+    selectedPricePerKg: financialSelectedPrice,
+    referencePricePerKg: financialReferencePrice,
+    priceSource: selectedPriceLocation,
+  }) : null;
+  const financialScopeKey = financialScope?.key || `${getUserCacheKey()}|pending:${selectedBatch}`;
+  const financialRequestUrl = financialScope?.url || null;
+  const financial = getFinancialDataForScope(financialResult, financialScopeKey);
+  const financialRequestMatchesScope = financialRequestState.scopeKey === financialScopeKey;
+  const financialLoading = Boolean(financialScope) && (
+    !financialRequestMatchesScope || financialRequestState.loading
+  );
+  const financialError = financialScope && financialRequestMatchesScope
+    ? financialRequestState.error
+    : null;
 
   useEffect(() => () => {
     aiAbortController.current?.abort();
@@ -490,6 +527,10 @@ export default function AnalyticsReportsScreen() {
     return () => controller.abort();
   }, [dateRange]);
 
+  useEffect(() => subscribeToFinancialDataChanges(() => {
+    setFinancialRefreshKey((current) => current + 1);
+  }), []);
+
   useEffect(() => {
     const refreshReportsWhenVisible = () => {
       if (document.visibilityState !== 'visible') return;
@@ -513,40 +554,50 @@ export default function AnalyticsReportsScreen() {
 
 
   useEffect(() => {
-    const controller = new AbortController();
-    setFinancial(null);
-    setFinancialError(null);
-    setFinancialLoading(true);
-    const batch = batches.find((row) => row.batch_code === selectedBatch);
-    if (selectedBatch !== 'All Batches' && !batch) {
-      setFinancialLoading(false);
-      return () => controller.abort();
-    }
-    const query = new URLSearchParams(getDateQuery());
-    if (batch?.id) query.set('batch_id', batch.id);
-    const selectedPricePoint = pricePoints.find((point) => point.location === selectedPriceLocation);
-    const selectedPrice = Number(selectedPricePoint?.pricePhpPerKg);
-    const referencePrice = Number(pigPriceReference?.pricePhpPerKg);
-    if (Number.isFinite(selectedPrice) && selectedPrice > 0) query.set('selected_price_per_kg', String(selectedPrice));
-    if (Number.isFinite(referencePrice) && referencePrice > 0) query.set('reference_price_per_kg', String(referencePrice));
-    if (selectedPrice > 0 && selectedPriceLocation) query.set('price_source', selectedPriceLocation);
-    fetch(`${API_BASE}/reports/financial?${query.toString()}`, {
-      headers: getAuthHeaders(), signal: controller.signal,
-    }).then(async (response) => {
-      const result = await response.json();
-      if (!response.ok || !result.success) throw new Error(result.message || 'Financial report unavailable');
-      setFinancial(result.data);
-      setFinancialError(result.data.salesAvailable === false
-        ? 'Recorded sales are unavailable because the harvest sales ledger is not accessible. Apply the financial migrations in Supabase SQL Editor.'
-        : null);
+    if (!financialScopeReady || !financialRequestUrl) return undefined;
 
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) {
+        setFinancialRequestState({
+          scopeKey: financialScopeKey,
+          loading: true,
+          error: null,
+        });
+      }
+    });
+    requestFinancialReport({
+      scopeKey: financialScopeKey,
+      url: financialRequestUrl,
+      headers: getAuthHeaders(),
+      signal: controller.signal,
+    }).then((data) => {
+      if (controller.signal.aborted) return;
+      setFinancialResult({ scopeKey: financialScopeKey, data });
+      setFinancialRequestState({
+        scopeKey: financialScopeKey,
+        loading: false,
+        error: data.salesAvailable === false
+          ? 'Recorded sales are unavailable because the harvest sales ledger is not accessible. Apply the financial migrations in Supabase SQL Editor.'
+          : null,
+      });
     }).catch((err) => {
-      if (err.name !== 'AbortError') setFinancialError(err.message || 'Recorded financial results unavailable. Please refresh.');
+      if (err.name !== 'AbortError' && !controller.signal.aborted) {
+        setFinancialRequestState({
+          scopeKey: financialScopeKey,
+          loading: false,
+          error: err.message || 'Recorded financial results unavailable. Please refresh.',
+        });
+      }
     }).finally(() => {
-      if (!controller.signal.aborted) setFinancialLoading(false);
+      if (!controller.signal.aborted) {
+        setFinancialRequestState((current) => current.scopeKey === financialScopeKey
+          ? { ...current, loading: false }
+          : current);
+      }
     });
     return () => controller.abort();
-  }, [dateRange, selectedBatch, batches, feedRecords, vaccinationRecords, expenses, pricePoints, selectedPriceLocation, pigPriceReference]);
+  }, [financialScopeKey, financialRequestUrl, financialScopeReady, financialRefreshKey]);
 
   useEffect(() => {
     if (!pigPriceBasisLoaded) return;
@@ -1581,6 +1632,7 @@ export default function AnalyticsReportsScreen() {
                   <span className="text-gray-500 ml-2">Inventory purchase outflow (separate)</span>
                   <span className="analytics-financial-value text-gray-600">{financialSummary?.inventoryPurchaseExpenditure == null ? 'Unavailable' : formatCurrency(financialSummary.inventoryPurchaseExpenditure)}</span>
                 </div>
+                <InventoryPurchaseBreakdown summary={financialSummary} formatCurrency={formatCurrency} />
                 {(financialSummary?.missingFeedCostCount || 0) > 0 && (
                   <div className="ml-2 mb-2 text-xs text-amber-700">
                     {financialSummary.missingFeedCostCount} feed record(s) lack a valid transaction-time quantity or price; feed and total costs are unavailable.

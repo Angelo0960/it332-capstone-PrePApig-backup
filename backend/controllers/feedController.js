@@ -1,5 +1,6 @@
 import { collectPages, pagination } from '../services/pagination.js';
 import supabase from '../config/supabase.js';
+import { recordInventoryPurchase } from '../services/inventoryPurchaseService.js';
 import admin from '../config/firebase.js'; // for push notifications
 
 // CREATE FEED RECORD – now creates a notification
@@ -302,6 +303,23 @@ export const getFeedStock = async (req, res) => {
 
 export const updateFeedStock = async (req, res) => {
     try {
+        if (Object.hasOwn(req.body, 'purchase_total_amount')) {
+            const result = await recordInventoryPurchase(supabase, req.user.id, {
+                purchaseType: 'feed',
+                itemName: req.body.feed_type,
+                quantity: req.body.stock_quantity,
+                totalAmount: req.body.purchase_total_amount,
+                purchaseDate: req.body.purchase_date,
+                notes: req.body.notes,
+                idempotencyKey: req.body.idempotency_key,
+            });
+            return res.status(result.duplicate ? 200 : 201).json({
+                success: true,
+                data: result.inventory ? [result.inventory] : [],
+                purchase: result.purchase,
+                duplicate: result.duplicate,
+            });
+        }
         const { feed_type, stock_quantity, unit_price, last_updated, notes } = req.body;
         if (!feed_type || (stock_quantity === undefined && unit_price === undefined)) {
             return res.status(400).json({ success: false, message: 'Feed type and an update value are required' });
@@ -329,7 +347,7 @@ export const updateFeedStock = async (req, res) => {
         });
     } catch (error) {
         console.error('Error updating feed stock:', error);
-        res.status(500).json({
+        res.status(error.status || (error.code === '23505' ? 409 : 500)).json({
             success: false,
             message: error.message
         });

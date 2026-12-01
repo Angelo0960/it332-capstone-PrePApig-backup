@@ -36,7 +36,7 @@ export class FinancialAggregationLimitError extends Error {
   }
 }
 
-const loadTable = async ({ storage, table, fields, dateField, ownerId, from, to, batchId, pageSize, maxRecords }) => {
+const loadTable = async ({ storage, table, fields, dateField, ownerId, from, to, batchId, batchScoped = true, pageSize, maxRecords }) => {
   const makeQuery = () => {
     let query = storage.from(table)
       .select(fields)
@@ -45,7 +45,7 @@ const loadTable = async ({ storage, table, fields, dateField, ownerId, from, to,
       .lte(dateField, to)
       .order(dateField, { ascending: true })
       .order('id', { ascending: true });
-    if (batchId) query = query.eq('batch_id', batchId);
+    if (batchScoped && batchId) query = query.eq('batch_id', batchId);
     return query;
   };
 
@@ -75,18 +75,34 @@ export const loadFinancialCostRecords = async ({
   if (typeof from !== 'string' || typeof to !== 'string' || from > to) throw new TypeError('A valid financial date range is required');
   if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw new TypeError('Financial aggregation page size must be a positive integer');
 
-  const [expenses, feedRecords, vaccinationRecords] = await Promise.all([
+  const inventoryPurchasesPromise = batchId
+    ? Promise.resolve([])
+    : loadTable({
+      storage,
+      table: 'inventory_purchases',
+      fields: 'id,purchase_type,item_name,quantity,unit,unit_price,total_amount,purchase_date,expiry_date,inventory_reference,notes,created_at',
+      dateField: 'purchase_date',
+      ownerId,
+      from,
+      to,
+      batchScoped: false,
+      pageSize,
+      maxRecords: maxRecordsPerSource,
+    });
+  const [expenses, feedRecords, vaccinationRecords, inventoryPurchases] = await Promise.all([
     loadTable({ storage, table: 'expenses', fields: expenseFields, dateField: 'expense_date', ownerId, from, to, batchId, pageSize, maxRecords: maxRecordsPerSource }),
     loadTable({ storage, table: 'feed_records', fields: 'id,batch_id,quantity_kg,feeding_date,unit_price_at_usage', dateField: 'feeding_date', ownerId, from, to, batchId, pageSize, maxRecords: maxRecordsPerSource }),
     loadTable({ storage, table: 'vaccination_records', fields: 'id,batch_id,dosage,vaccination_date,price_per_dose_at_usage', dateField: 'vaccination_date', ownerId, from, to, batchId, pageSize, maxRecords: maxRecordsPerSource }),
+    inventoryPurchasesPromise,
   ]);
-  return { expenses, feedRecords, vaccinationRecords };
+  return { expenses, feedRecords, vaccinationRecords, inventoryPurchases };
 };
 
-export const aggregateFinancialCosts = ({ expenses = [], feedRecords = [], vaccinationRecords = [] } = {}) => {
+export const aggregateFinancialCosts = ({ expenses = [], feedRecords = [], vaccinationRecords = [], inventoryPurchases = [] } = {}) => {
   const expenseRows = Array.isArray(expenses) ? expenses : [];
   const feedRows = Array.isArray(feedRecords) ? feedRecords : [];
   const vaccineRows = Array.isArray(vaccinationRecords) ? vaccinationRecords : [];
+  const purchaseRows = Array.isArray(inventoryPurchases) ? inventoryPurchases : [];
 
   let recordedExpenseSum = 0;
   let inventoryPurchaseSum = 0;
@@ -95,6 +111,7 @@ export const aggregateFinancialCosts = ({ expenses = [], feedRecords = [], vacci
   let missingExpenseAmountCount = 0;
   const operationalBreakdown = new Map();
   const purchaseBreakdown = new Map();
+  const legacyPurchaseTransactions = [];
 
   for (const row of expenseRows) {
     if (!isNonNegative(row?.amount)) {
@@ -107,12 +124,53 @@ export const aggregateFinancialCosts = ({ expenses = [], feedRecords = [], vacci
     if (purchaseType) {
       inventoryPurchaseSum += amount;
       purchaseBreakdown.set(purchaseType, (purchaseBreakdown.get(purchaseType) || 0) + amount);
+      legacyPurchaseTransactions.push({
+        id: String(row.id || ''),
+        itemName: row.description || row.expense_type || 'Inventory purchase',
+        purchaseType: purchaseType.toLowerCase(),
+        purchaseDate: row.expense_date || null,
+        quantity: null,
+        unit: null,
+        unitPrice: null,
+        totalAmount: amount,
+        notes: row.description || null,
+        source: 'expenses',
+      });
     } else {
       operationalExpenseSum += amount;
       const category = classifyExpenseCategory(row.expense_type);
       if (category === 'Pig acquisition') pigAcquisitionSum += amount;
       operationalBreakdown.set(category, (operationalBreakdown.get(category) || 0) + amount);
     }
+  }
+
+  let durablePurchaseSum = 0;
+  let missingInventoryPurchaseAmountCount = 0;
+  const durablePurchaseTransactions = [];
+  for (const row of purchaseRows) {
+    if (!isNonNegative(row?.total_amount)) {
+      missingInventoryPurchaseAmountCount += 1;
+      continue;
+    }
+    const amount = Number(row.total_amount);
+    const purchaseType = String(row.purchase_type || '').trim().toLowerCase();
+    durablePurchaseSum += amount;
+    const category = purchaseType === 'feed' ? 'Feed' : 'Vaccine';
+    purchaseBreakdown.set(category, (purchaseBreakdown.get(category) || 0) + amount);
+    durablePurchaseTransactions.push({
+      id: String(row.id),
+      itemName: row.item_name,
+      purchaseType,
+      purchaseDate: row.purchase_date,
+      quantity: Number(row.quantity),
+      unit: row.unit,
+      unitPrice: Number(row.unit_price),
+      totalAmount: amount,
+      expiryDate: row.expiry_date || null,
+      inventoryReference: row.inventory_reference || null,
+      notes: row.notes || null,
+      source: 'inventory_purchases',
+    });
   }
 
   const missingFeedCostCount = feedRows.filter((row) => !isNonNegative(row?.quantity_kg) || !isNonNegative(row?.unit_price_at_usage)).length;
@@ -130,8 +188,11 @@ export const aggregateFinancialCosts = ({ expenses = [], feedRecords = [], vacci
     : roundMoney(vaccineRows.reduce((sum, row) => sum + Number(row.dosage) * Number(row.price_per_dose_at_usage), 0));
 
   const allExpenseAmountsAvailable = missingExpenseAmountCount === 0;
-  const recordedExpenses = allExpenseAmountsAvailable ? roundMoney(recordedExpenseSum) : null;
-  const inventoryPurchaseExpenditure = allExpenseAmountsAvailable ? roundMoney(inventoryPurchaseSum) : null;
+  const allPurchaseAmountsAvailable = missingInventoryPurchaseAmountCount === 0;
+  const recordedExpenses = allExpenseAmountsAvailable && allPurchaseAmountsAvailable
+    ? roundMoney(recordedExpenseSum + durablePurchaseSum) : null;
+  const inventoryPurchaseExpenditure = allExpenseAmountsAvailable && allPurchaseAmountsAvailable
+    ? roundMoney(inventoryPurchaseSum + durablePurchaseSum) : null;
   const operationalRecordedExpenses = allExpenseAmountsAvailable ? roundMoney(operationalExpenseSum) : null;
   const totalOperatingCosts = allExpenseAmountsAvailable && feedUsageCost !== null && vaccineUsageCost !== null
     ? roundMoney(operationalExpenseSum + feedUsageCost + vaccineUsageCost)
@@ -140,6 +201,14 @@ export const aggregateFinancialCosts = ({ expenses = [], feedRecords = [], vacci
   return {
     recordedExpenses,
     inventoryPurchaseExpenditure,
+    feedPurchaseExpenditure: allExpenseAmountsAvailable && allPurchaseAmountsAvailable
+      ? roundMoney(purchaseBreakdown.get('Feed') || 0) : null,
+    vaccineRestockingExpenditure: allExpenseAmountsAvailable && allPurchaseAmountsAvailable
+      ? roundMoney(purchaseBreakdown.get('Vaccine') || 0) : null,
+    inventoryPurchaseTransactionCount: legacyPurchaseTransactions.length + purchaseRows.length,
+    inventoryPurchaseTransactions: [...legacyPurchaseTransactions, ...durablePurchaseTransactions]
+      .sort((left, right) => String(left.purchaseDate || '').localeCompare(String(right.purchaseDate || '')) || left.id.localeCompare(right.id)),
+    missingInventoryPurchaseAmountCount,
     operationalRecordedExpenses,
     pigAcquisitionCost: allExpenseAmountsAvailable ? roundMoney(pigAcquisitionSum) : null,
     feedUsageCost,
@@ -152,7 +221,7 @@ export const aggregateFinancialCosts = ({ expenses = [], feedRecords = [], vacci
     recordedExpenseCount: expenseRows.length,
     feedRecordCount: feedRows.length,
     vaccinationRecordCount: vaccineRows.length,
-    totalSourceRecordCount: expenseRows.length + feedRows.length + vaccineRows.length,
+    totalSourceRecordCount: expenseRows.length + feedRows.length + vaccineRows.length + purchaseRows.length,
     operationalExpenseBreakdown: [...operationalBreakdown.entries()]
       .map(([category, amount]) => ({ category, amountPhp: roundMoney(amount) }))
       .sort((left, right) => right.amountPhp - left.amountPhp || left.category.localeCompare(right.category)),

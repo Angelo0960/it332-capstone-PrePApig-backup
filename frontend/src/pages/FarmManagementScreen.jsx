@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { API_BASE, getAuthHeaders, registerFcmToken } from '../api.js';
 import BottomNav from '../components/BottomNav.jsx';
 import { useConfirmation } from '../components/ConfirmationDialog.jsx';
+import { notifyFinancialDataChanged } from '../utils/financialRefresh.js';
 
 const glass = 'bg-white/30 backdrop-blur-xl rounded-2xl border border-white/40 p-4 shadow-lg';
 const input = 'w-full rounded-xl bg-white/60 border border-white/50 p-2 text-gray-900';
@@ -92,6 +93,7 @@ export default function FarmManagementScreen({ section = 'mortality' }) {
     setForm({}); setEditing(null); setMessage(saveResult.needsReview ? 'Save outcome unclear; check the server before retrying.' : 'Saved on this device; waiting to sync.');
     return;
    }
+   if (section === 'expenses') notifyFinancialDataChanged();
    setForm({}); setEditing(null); await load(); setMessage('Record saved.');
   });
  }
@@ -104,6 +106,7 @@ export default function FarmManagementScreen({ section = 'mortality' }) {
     setMessage('Delete saved on this device; waiting to sync.');
     return;
    }
+   if (section === 'expenses') notifyFinancialDataChanged();
    await load(); setMessage('Record deleted.');
   });
  }

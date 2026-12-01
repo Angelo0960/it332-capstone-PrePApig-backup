@@ -45,6 +45,7 @@ test('profit analysis uses the Financial Summary aggregation and passes its nume
     expenses: [],
     feed_records: [{ quantity_kg: '1', unit_price_at_usage: '74019.68' }],
     vaccination_records: [{ dosage: '1', price_per_dose_at_usage: '396.36' }],
+    inventory_purchases: [{ id: 'feed-purchase-1', purchase_type: 'feed', item_name: 'Tmpbc5', quantity: '50', unit: 'kg', unit_price: '82.80', total_amount: '4140.00', purchase_date: '2026-11-12', inventory_reference: 'private-stock-id', notes: 'private receipt note' }, { id: 'vaccine-purchase-1', purchase_type: 'vaccine', item_name: 'Vaccine A', quantity: '50', unit: 'dose', unit_price: '20.00', total_amount: '1000.00', purchase_date: '2026-11-13', inventory_reference: 'private-vaccine-stock-id', notes: 'another private note' }],
   });
   let aiContext;
   let aiCalls = 0;
@@ -69,7 +70,18 @@ test('profit analysis uses the Financial Summary aggregation and passes its nume
   assert.equal(responseBody.success, true);
   assert.equal(aiCalls, 1);
   assert.equal(aiContext.financialIndicators.actualRevenue, 2412479.81);
-  assert.equal(aiContext.financialIndicators.recordedExpenses, 0);
+  assert.equal(aiContext.financialIndicators.recordedExpenses, 5140);
+  assert.equal(aiContext.financialIndicators.inventoryPurchaseExpenditure, 5140);
+  assert.equal(aiContext.financialIndicators.feedPurchaseExpenditure, 4140);
+  assert.equal(aiContext.financialIndicators.vaccineRestockingExpenditure, 1000);
+  assert.equal(aiContext.financialIndicators.inventoryPurchaseTransactionCount, 2);
+  assert.equal(aiContext.recordCounts.expenses, 2);
+  assert.equal(aiContext.recordCounts.inventoryPurchases, 2);
+  assert.equal(aiContext.financialSummary.recordedCostsInSelectedPeriod.recordedExpenseOutflowsPhp, 5140);
+  assert.equal(aiContext.financialSummary.recordedCostsInSelectedPeriod.inventoryPurchaseExpenditurePhp, 5140);
+  assert.equal(Object.hasOwn(aiContext.financialSummary, 'inventoryPurchaseTransactions'), false);
+  assert.equal(JSON.stringify(aiContext).includes('private-stock-id'), false);
+  assert.equal(JSON.stringify(aiContext).includes('private receipt note'), false);
   assert.equal(aiContext.financialIndicators.feedUsageCost, 74019.68);
   assert.equal(aiContext.financialIndicators.vaccineUsageCost, 396.36);
   assert.equal(aiContext.financialIndicators.totalRecordedCosts, 74416.04);

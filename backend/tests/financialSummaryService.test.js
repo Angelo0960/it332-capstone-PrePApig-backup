@@ -16,6 +16,7 @@ const baseInput = {
   expenses: [{ amount: '30.00' }],
   feedRecords: [{ quantity_kg: '4', unit_price_at_usage: '5' }],
   vaccinationRecords: [{ dosage: '2', price_per_dose_at_usage: '7' }],
+  inventoryPurchases: [],
   batches: [{ id: 'batch-1', pig_count: 2, status: 'Active', sale_price_per_kg: null }],
   pigs: [{ batch_id: 'batch-1', weight: '20' }, { batch_id: 'batch-1', weight: '30' }],
   selectedPricePerKg: 12,
@@ -69,6 +70,26 @@ test('excludes inventory purchase outflow from consumption-basis operating costs
   assert.equal(result.totalRecordedCosts, 32);
   assert.equal(result.totalOperatingCosts, 32);
   assert.equal(result.standingValueLessCosts, 568);
+});
+
+test('includes purchase cash outflows in the ledger while preserving consumption costs and standing value', () => {
+  const result = calculateFinancialSummary({
+    ...baseInput,
+    inventoryPurchases: [
+      { id: 'feed-purchase', purchase_type: 'feed', item_name: 'Tmpbc5', quantity: 50, unit: 'kg', unit_price: 82.8, total_amount: 4140, purchase_date: '2026-11-10' },
+      { id: 'vaccine-purchase', purchase_type: 'vaccine', item_name: 'Vaccine A', quantity: 50, unit: 'dose', unit_price: 20, total_amount: 1000, purchase_date: '2026-11-11' },
+    ],
+  });
+
+  assert.equal(result.recordedExpenses, 5170);
+  assert.equal(result.recordedProfit, -4970);
+  assert.equal(result.inventoryPurchaseExpenditure, 5140);
+  assert.equal(result.feedPurchaseExpenditure, 4140);
+  assert.equal(result.vaccineRestockingExpenditure, 1000);
+  assert.equal(result.inventoryPurchaseTransactionCount, 2);
+  assert.equal(result.totalOperatingCosts, 64);
+  assert.equal(result.standingValue, 600);
+  assert.equal(result.standingValueLessCosts, 536);
 });
 
 test('marks costs unavailable when transaction-time cost inputs are missing', () => {
@@ -157,6 +178,7 @@ test('financial report endpoint persists and returns the backend-computed summar
     expenses: [{ id: 'expense-1', expense_date: '2026-11-03', amount: '30', batch_id: 'batch-1', expense_type: 'Other' }],
     feed_records: [{ id: 'feed-1', feeding_date: '2026-11-04', batch_id: 'batch-1', quantity_kg: '4', unit_price_at_usage: '5' }],
     vaccination_records: [{ id: 'vax-1', vaccination_date: '2026-11-05', batch_id: 'batch-1', dosage: '2', price_per_dose_at_usage: '7' }],
+    inventory_purchases: [{ id: 'purchase-1', purchase_type: 'feed', item_name: 'Tmpbc5', quantity: '50', unit: 'kg', unit_price: '82.80', total_amount: '4140.00', purchase_date: '2026-11-06', expiry_date: null, inventory_reference: 'feed-stock-1', notes: null }],
     pig_batches: [{ id: 'batch-1', pig_count: 2, status: 'Active', sale_price_per_kg: null }],
     pigs: [{ batch_id: 'batch-1', weight: '20' }, { batch_id: 'batch-1', weight: '30' }],
   };
@@ -203,6 +225,23 @@ test('financial report endpoint persists and returns the backend-computed summar
   assert.equal(statusCode, 200);
   assert.equal(responseBody.success, true);
   assert.equal(responseBody.data.financialSummary.totalRecordedCosts, 64);
+  assert.equal(responseBody.data.financialSummary.recordedExpenses, 4170);
+  assert.equal(responseBody.data.financialSummary.inventoryPurchaseExpenditure, 4140);
+  assert.equal(responseBody.data.financialSummary.feedPurchaseExpenditure, 4140);
+  assert.equal(responseBody.data.financialSummary.inventoryPurchaseTransactionCount, 1);
+  assert.equal(responseBody.data.financialSummary.inventoryPurchaseTransactions[0].itemName, 'Tmpbc5');
+  assert.equal(responseBody.data.monthly[0].expenses, 4170);
+  assert.equal(responseBody.data.expenseCount, 2);
+  assert.deepEqual(responseBody.data.expenseRecords.map((row) => ({
+    id: row.id,
+    expense_type: row.expense_type,
+    amount: row.amount,
+    expense_date: row.expense_date,
+    source: row.source,
+  })), [
+    { id: 'expense-1', expense_type: 'Other', amount: 30, expense_date: '2026-11-03', source: 'expenses' },
+    { id: 'inventory-purchase:purchase-1', expense_type: 'Feed purchase', amount: 4140, expense_date: '2026-11-06', source: 'inventory_purchases' },
+  ]);
   assert.equal(responseBody.data.financialSummary.standingValue, 600);
   assert.equal(responseBody.data.financialSummary.standingValueLessCosts, 536);
   assert.equal(responseBody.data.financialSummary.storedAt, storage.snapshot.updated_at);

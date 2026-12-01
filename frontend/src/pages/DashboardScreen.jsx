@@ -34,6 +34,7 @@ import { PIG_BREEDS } from '../utils/breeds.js';
 import { buildBatchDisplayNames } from '../utils/batchNames.js';
 import { useConfirmation } from '../components/ConfirmationDialog.jsx';
 import { getAgeOnDate, getVaccinationScheduleForAge, getCompletedVaccinationScheduleKeys } from '../utils/vaccinationSchedule.js';
+import { subscribeToFinancialDataChanges } from '../utils/financialRefresh.js';
 // ────────────────────────────────────────────────────────────────
 
 const DEFAULT_ESTIMATED_PRICE_PER_KG = 170;
@@ -578,12 +579,10 @@ export default function DashboardScreen() {
   }, [vaccinationRecords]);
 
   useEffect(() => {
-    const refreshFinancials = () => {
+    return subscribeToFinancialDataChanges(() => {
       void fetchBatchTotalWeights();
       void fetchBatches();
-    };
-    window.addEventListener('prepapig:financial-data-changed', refreshFinancials);
-    return () => window.removeEventListener('prepapig:financial-data-changed', refreshFinancials);
+    });
   }, []);
 
   useEffect(() => {

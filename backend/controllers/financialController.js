@@ -73,7 +73,7 @@ export const createFinancialReportHandler = (storageOverride = null) => async (r
         const salesAvailable = salesResult.status === 'fulfilled';
         const salesError = salesAvailable ? null : String(salesResult.reason?.message || 'harvest_sales query failed');
         const sales = salesAvailable ? salesResult.value : [];
-        const { expenses, feedRecords: feeds, vaccinationRecords: vaccinations } = costRecordsResult.value;
+        const { expenses, feedRecords: feeds, vaccinationRecords: vaccinations, inventoryPurchases } = costRecordsResult.value;
         const batches = batchesResult.value;
         if (batchId && !batches.some((batch) => String(batch.id) === String(batchId))) {
             return res.status(404).json({ success: false, message: 'Batch not found' });
@@ -93,6 +93,7 @@ export const createFinancialReportHandler = (storageOverride = null) => async (r
             sales,
             salesAvailable,
             expenses,
+            inventoryPurchases,
             feedRecords: feeds,
             vaccinationRecords: vaccinations,
             batches,
@@ -128,6 +129,36 @@ export const createFinancialReportHandler = (storageOverride = null) => async (r
             const expenseType = String(row.expense_type || '').trim() || 'Other';
             expenseBreakdown.set(expenseType, (expenseBreakdown.get(expenseType) || 0) + amount);
         }
+        for (const purchase of inventoryPurchases) {
+            const amount = Number(purchase.total_amount);
+            month(purchase.purchase_date).expenses += amount;
+            const expenseType = purchase.purchase_type === 'feed' ? 'Feed purchase' : 'Vaccine restocking';
+            expenseBreakdown.set(expenseType, (expenseBreakdown.get(expenseType) || 0) + amount);
+        }
+        const expenseRecords = [
+            ...expenses.map((row) => ({
+                id: row.id,
+                batch_id: row.batch_id,
+                expense_type: row.expense_type,
+                amount: Number(row.amount),
+                expense_date: row.expense_date,
+                description: row.description || '',
+                source: 'expenses',
+            })),
+            ...inventoryPurchases.map((purchase) => ({
+                id: `inventory-purchase:${purchase.id}`,
+                batch_id: null,
+                expense_type: purchase.purchase_type === 'feed' ? 'Feed purchase' : 'Vaccine restocking',
+                amount: Number(purchase.total_amount),
+                expense_date: purchase.purchase_date,
+                description: purchase.item_name || 'Inventory purchase',
+                source: 'inventory_purchases',
+                purchase_type: purchase.purchase_type,
+                quantity: Number(purchase.quantity),
+                unit: purchase.unit,
+                unit_price: Number(purchase.unit_price),
+            })),
+        ];
         const round = (value) => Math.round(value * 100) / 100;
         res.json({ success: true, data: {
             from, to,
@@ -135,15 +166,8 @@ export const createFinancialReportHandler = (storageOverride = null) => async (r
             recordedExpenses: summary.recordedExpenses,
             recordedProfit: summary.recordedProfit,
             financialSummary: financialSummaryFromSnapshot(snapshot),
-            expenseCount: expenses.length,
-            expenseRecords: expenses.map((row) => ({
-                id: row.id,
-                batch_id: row.batch_id,
-                expense_type: row.expense_type,
-                amount: Number(row.amount),
-                expense_date: row.expense_date,
-                description: row.description || '',
-            })),
+            expenseCount: expenseRecords.length,
+            expenseRecords,
             expenseBreakdown: [...expenseBreakdown.entries()]
                 .map(([expense_type, amount]) => ({ expense_type, amount: round(amount) }))
                 .sort((left, right) => left.expense_type.localeCompare(right.expense_type)),

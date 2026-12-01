@@ -26,6 +26,7 @@ export const calculateFinancialSummary = ({
   sales = [],
   salesAvailable = true,
   expenses = [],
+  inventoryPurchases = [],
   feedRecords = [],
   vaccinationRecords = [],
   batches = [],
@@ -36,7 +37,7 @@ export const calculateFinancialSummary = ({
   costsAttributableToActivePigs = false,
 }) => {
   const actualRevenue = salesAvailable ? total(sales, (row) => row.revenue) : null;
-  const costs = aggregateFinancialCosts({ expenses, feedRecords, vaccinationRecords });
+  const costs = aggregateFinancialCosts({ expenses, feedRecords, vaccinationRecords, inventoryPurchases });
   const recordedExpenses = costs.recordedExpenses;
   const recordedProfit = actualRevenue === null || recordedExpenses === null
     ? null
@@ -148,6 +149,11 @@ export const calculateFinancialSummary = ({
     actualRevenue,
     recordedExpenses,
     inventoryPurchaseExpenditure: costs.inventoryPurchaseExpenditure,
+    feedPurchaseExpenditure: costs.feedPurchaseExpenditure,
+    vaccineRestockingExpenditure: costs.vaccineRestockingExpenditure,
+    inventoryPurchaseTransactionCount: costs.inventoryPurchaseTransactionCount,
+    inventoryPurchaseTransactions: costs.inventoryPurchaseTransactions,
+    missingInventoryPurchaseAmountCount: costs.missingInventoryPurchaseAmountCount,
     operationalRecordedExpenses: costs.operationalRecordedExpenses,
     recordedProfit,
     recordedCashFlow,
@@ -197,6 +203,11 @@ const financialIndicatorsForSnapshot = (summary) => ({
   recordedCashFlow: summary.recordedCashFlow,
   recordedExpenses: summary.recordedExpenses,
   inventoryPurchaseExpenditure: summary.inventoryPurchaseExpenditure,
+  feedPurchaseExpenditure: summary.feedPurchaseExpenditure,
+  vaccineRestockingExpenditure: summary.vaccineRestockingExpenditure,
+  inventoryPurchaseTransactionCount: summary.inventoryPurchaseTransactionCount,
+  inventoryPurchaseTransactions: summary.inventoryPurchaseTransactions,
+  missingInventoryPurchaseAmountCount: summary.missingInventoryPurchaseAmountCount,
   operationalRecordedExpenses: summary.operationalRecordedExpenses,
   pigAcquisitionCost: summary.pigAcquisitionCost ?? null,
   feedUsageCost: summary.feedUsageCost,
@@ -278,10 +289,18 @@ export const buildFinancialSnapshotRecord = ({
 
 const snapshotNumber = (value) => value === null || value === undefined ? null : Number(value);
 
-export const financialSummaryFromSnapshot = (row) => ({
+export const financialSummaryFromSnapshot = (row) => {
+  const indicators = row.financial_indicators && typeof row.financial_indicators === 'object'
+    ? row.financial_indicators : {};
+  return {
   actualRevenue: snapshotNumber(row.actual_revenue),
   recordedExpenses: snapshotNumber(row.recorded_expenses),
   inventoryPurchaseExpenditure: snapshotNumber(row.inventory_purchase_expenditure),
+  feedPurchaseExpenditure: snapshotNumber(indicators.feedPurchaseExpenditure),
+  vaccineRestockingExpenditure: snapshotNumber(indicators.vaccineRestockingExpenditure),
+  inventoryPurchaseTransactionCount: Number(indicators.inventoryPurchaseTransactionCount || 0),
+  inventoryPurchaseTransactions: Array.isArray(indicators.inventoryPurchaseTransactions) ? indicators.inventoryPurchaseTransactions : [],
+  missingInventoryPurchaseAmountCount: Number(indicators.missingInventoryPurchaseAmountCount || 0),
   operationalRecordedExpenses: snapshotNumber(row.operational_recorded_expenses),
   recordedProfit: snapshotNumber(row.recorded_profit),
   feedUsageCost: snapshotNumber(row.feed_usage_cost),
@@ -299,9 +318,10 @@ export const financialSummaryFromSnapshot = (row) => ({
   standingValueAvailable: Boolean(row.standing_value_available),
   totalRecordedCostsAvailable: Boolean(row.total_recorded_costs_available),
   totalOperatingCostsAvailable: Boolean(row.total_operating_costs_available),
-  financialIndicators: row.financial_indicators && typeof row.financial_indicators === 'object' ? row.financial_indicators : {},
+  financialIndicators: indicators,
   storedAt: row.updated_at,
-});
+  };
+};
 
 export const saveFinancialSnapshot = async (storage, record) => {
   const { data, error } = await storage

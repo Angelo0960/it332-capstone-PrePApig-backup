@@ -1,5 +1,6 @@
 import { collectPages, pagination } from '../services/pagination.js';
 import supabase from '../config/supabase.js';
+import { recordInventoryPurchase } from '../services/inventoryPurchaseService.js';
 import admin from '../config/firebase.js';
 
 const getTodayInTimezone = () => {
@@ -313,6 +314,24 @@ export const getVaccineStock = async (req, res) => {
 // UPDATE (or insert) vaccine stock
 export const updateVaccineStock = async (req, res) => {
     try {
+        if (Object.hasOwn(req.body, 'purchase_total_cost')) {
+            const result = await recordInventoryPurchase(supabase, req.user.id, {
+                purchaseType: 'vaccine',
+                itemName: req.body.vaccine_name,
+                quantity: req.body.stock_quantity,
+                totalAmount: req.body.purchase_total_cost,
+                purchaseDate: req.body.purchase_date,
+                expiryDate: req.body.expiry_date,
+                notes: req.body.notes,
+                idempotencyKey: req.body.idempotency_key,
+            });
+            return res.status(result.duplicate ? 200 : 201).json({
+                success: true,
+                data: result.inventory ? [result.inventory] : [],
+                purchase: result.purchase,
+                duplicate: result.duplicate,
+            });
+        }
         const { vaccine_name, stock_quantity, expiry_date, price_per_dose, purchase_total_cost, notes } = req.body;
         const hasUnitPrice = Object.hasOwn(req.body, 'price_per_dose');
         const hasPurchaseTotal = Object.hasOwn(req.body, 'purchase_total_cost');
@@ -374,7 +393,7 @@ export const updateVaccineStock = async (req, res) => {
             : messageText.includes('vaccine_stocks_owner_name') || messageText.includes('ON CONFLICT')
                 ? 'Database migration required: run backend/config/migrations/20261030_repair_vaccine_stock_upsert.sql in Supabase.'
                 : messageText;
-        res.status(500).json({
+        res.status(error.status || (error.code === '23505' ? 409 : 500)).json({
             success: false,
             message
         });

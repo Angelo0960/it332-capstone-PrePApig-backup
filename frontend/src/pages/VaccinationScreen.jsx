@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -19,6 +19,7 @@ import backgroundImage from '../../src/assets/Gemini_Generated_Image_o4e5bbo4e5b
 import BottomNav from '../components/BottomNav';
 import { API_BASE, getAuthHeaders } from '../api.js';
 import { buildVaccinationDonePayload } from '../utils/markDonePayloads.js';
+import { notifyFinancialDataChanged } from '../utils/financialRefresh.js';
 import { getUserCacheKey, readCache, writeCache } from '../utils/cache.js';
 import { buildBatchDisplayNames } from '../utils/batchNames.js';
 import { shouldDisplayRecordNote } from '../utils/recordNotes.js';
@@ -89,6 +90,7 @@ export default function VaccinationScreen() {
     expiryDate: '',
     purchaseDate: formatLocalDate(),
   });
+  const restockIdempotencyKey = useRef(null);
   const [vaccinationErrors, setVaccinationErrors] = useState({});
   const [restockErrors, setRestockErrors] = useState({});
   const [vaccinationSaveError, setVaccinationSaveError] = useState('');
@@ -300,7 +302,7 @@ export default function VaccinationScreen() {
           notes: '',
         });
         void fetchVaccineStock();
-        window.dispatchEvent(new Event('prepapig:financial-data-changed'));
+        notifyFinancialDataChanged();
         return true;
       } else {
         throw new Error(json.message || 'Unable to save vaccination. Please try again.');
@@ -378,6 +380,7 @@ export default function VaccinationScreen() {
     const quantity = Number(restockForm.doses);
     const totalPurchaseCost = Number(restockForm.totalCost);
     const expiryDate = String(restockForm.expiryDate || '').trim();
+    const purchaseDate = String(restockForm.purchaseDate || '').trim();
     const today = formatLocalDate();
 
     if (!vaccineName) errors.vaccineType = 'Vaccine type is required';
@@ -386,14 +389,20 @@ export default function VaccinationScreen() {
     if (!String(restockForm.totalCost).trim()) errors.totalCost = 'Total purchase cost is required';
     else if (!Number.isFinite(totalPurchaseCost) || totalPurchaseCost < 0) errors.totalCost = 'Enter a valid non-negative total purchase cost';
     else if (Math.abs(totalPurchaseCost * 100 - Math.round(totalPurchaseCost * 100)) > 1e-7) errors.totalCost = 'Use no more than two decimal places';
+    if (!purchaseDate) errors.purchaseDate = 'Purchase date is required';
+    else if (!/^\d{4}-\d{2}-\d{2}$/.test(purchaseDate) || !Number.isFinite(Date.parse(`${purchaseDate}T00:00:00Z`)) || new Date(`${purchaseDate}T00:00:00Z`).toISOString().slice(0, 10) !== purchaseDate) errors.purchaseDate = 'Enter a valid purchase date';
+    else if (purchaseDate > today) errors.purchaseDate = 'Purchase date cannot be in the future';
     if (!expiryDate) errors.expiryDate = 'Expiry date is required';
     else if (!/^\d{4}-\d{2}-\d{2}$/.test(expiryDate) || !Number.isFinite(Date.parse(`${expiryDate}T00:00:00Z`)) || new Date(`${expiryDate}T00:00:00Z`).toISOString().slice(0, 10) !== expiryDate) errors.expiryDate = 'Enter a valid expiry date';
-    else if (expiryDate < today) errors.expiryDate = 'Expiry date cannot be in the past';
+    else if (expiryDate < today || expiryDate < purchaseDate) errors.expiryDate = 'Expiry date cannot be before today or the purchase date';
 
     setRestockErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
     try {
+      const idempotencyKey = restockIdempotencyKey.current || globalThis.crypto?.randomUUID?.();
+      if (!idempotencyKey) throw new Error('Secure purchase request IDs are unavailable in this browser.');
+      restockIdempotencyKey.current = idempotencyKey;
       const res = await fetch(`${API_BASE}/vaccinations/stock/update`, {
         method: 'POST',
         headers: getAuthHeaders(),
@@ -401,7 +410,9 @@ export default function VaccinationScreen() {
           vaccine_name: vaccineName,
           stock_quantity: quantity,
           expiry_date: expiryDate,
+          purchase_date: purchaseDate,
           purchase_total_cost: totalPurchaseCost,
+          idempotency_key: idempotencyKey,
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -409,16 +420,19 @@ export default function VaccinationScreen() {
         throw new Error(json.message || `Failed to restock (HTTP ${res.status})`);
       }
 
+      restockIdempotencyKey.current = null;
       setRestockErrors({});
       alert(json.needsReview
         ? 'The save outcome is unclear. Check vaccine stock on the server before retrying.'
-        : json.queued
-          ? 'Vaccine restock saved on this device; waiting to sync.'
-          : 'Stock updated successfully!');
+        : json.duplicate
+          ? 'This vaccine restock was already recorded; inventory was not added twice.'
+          : json.queued
+            ? 'Vaccine restock saved on this device; waiting to sync.'
+            : 'Vaccine restock recorded successfully.');
       setShowRestockVaccine(false);
       setRestockForm({ vaccineType: '', doses: '', totalCost: '', expiryDate: '', purchaseDate: formatLocalDate() });
       void fetchVaccineStock();
-      window.dispatchEvent(new Event('prepapig:financial-data-changed'));
+      notifyFinancialDataChanged();
     } catch (err) {
       setRestockErrors((current) => ({ ...current, form: err.message || 'Unable to save vaccine stock. Please try again.' }));
     }
@@ -1241,13 +1255,21 @@ export default function VaccinationScreen() {
                   <InlineFieldError id="restock-expiry-error" message={restockErrors.expiryDate} />
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-gray-800 mb-2">Date of Purchase</label>
+                  <label className="block text-sm font-semibold text-gray-800 mb-2">Date of Purchase <span className="text-red-700" aria-hidden="true">*</span></label>
                   <input
                     type="date"
+                    max={formatLocalDate()}
                     value={restockForm.purchaseDate}
-                    onChange={(e) => setRestockForm({ ...restockForm, purchaseDate: e.target.value })}
-                    className="w-full px-4 py-3 rounded-xl bg-white/40 backdrop-blur-lg border border-white/50 text-gray-900 focus:outline-none focus:ring-2 focus:ring-green-500/50 transition-all"
+                    onChange={(e) => {
+                      setRestockForm({ ...restockForm, purchaseDate: e.target.value });
+                      setRestockErrors((current) => ({ ...current, purchaseDate: '', form: '' }));
+                    }}
+                    aria-required="true"
+                    aria-invalid={Boolean(restockErrors.purchaseDate)}
+                    aria-describedby={restockErrors.purchaseDate ? 'restock-purchase-date-error' : undefined}
+                    className={`w-full px-4 py-3 rounded-xl bg-white/40 backdrop-blur-lg border text-gray-900 focus:outline-none focus:ring-2 focus:ring-green-500/50 transition-all ${restockErrors.purchaseDate ? 'border-red-500 ring-1 ring-red-400/60' : 'border-white/50'}`}
                   />
+                  <InlineFieldError id="restock-purchase-date-error" message={restockErrors.purchaseDate} />
                 </div>
                 <button
                   onClick={handleRestock}

@@ -9,6 +9,7 @@ import {
   saveIdMapping,
   updateSyncItem,
 } from './offlineStorage.js';
+import { notifyFinancialDataChanged } from '../utils/financialRefresh.js';
 
 const OFFLINE_EVENT = 'prepapig:offline-state-changed';
 const SYNC_EVENT = 'prepapig:offline-sync-complete';
@@ -383,7 +384,7 @@ async function performOfflineQueueSync({ apiBase }) {
   }
   if (synced) {
     window.dispatchEvent(new Event(SYNC_EVENT));
-    window.dispatchEvent(new Event('prepapig:financial-data-changed'));
+    notifyFinancialDataChanged();
   }
   window.dispatchEvent(new Event(OFFLINE_EVENT));
   return { synced, blocked: false };
@@ -431,7 +432,7 @@ export async function discardOfflineItem(id) {
   await removeSyncItem(id);
   window.dispatchEvent(new Event(OFFLINE_EVENT));
   window.dispatchEvent(new Event(SYNC_EVENT));
-  window.dispatchEvent(new Event('prepapig:financial-data-changed'));
+  notifyFinancialDataChanged();
   return true;
 }
 

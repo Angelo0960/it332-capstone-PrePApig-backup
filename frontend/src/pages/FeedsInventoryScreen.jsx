@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -21,6 +21,7 @@ import BottomNav from '../components/BottomNav';
 // ─── IMPORT FROM CENTRAL api.js ───────────────────────────────
 import { API_BASE, getAuthHeaders } from '../api.js';
 import { buildFeedDonePayload } from '../utils/markDonePayloads.js';
+import { notifyFinancialDataChanged } from '../utils/financialRefresh.js';
 import { getUserCacheKey, readCache, writeCache } from '../utils/cache.js';
 import { formatLocalDate, formatLocalTime } from '../utils/dates.js';
 import { buildBatchDisplayNames } from '../utils/batchNames.js';
@@ -145,6 +146,7 @@ export default function FeedsInventoryScreen() {
     unitCost: '',
     date: formatLocalDate(),
   });
+  const purchaseIdempotencyKey = useRef(null);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
@@ -367,7 +369,7 @@ export default function FeedsInventoryScreen() {
           notes: '',
         });
         void fetchFeedStock();
-        window.dispatchEvent(new Event('prepapig:financial-data-changed'));
+        notifyFinancialDataChanged();
         return true;
       } else {
         throw new Error(json.message || 'Unknown error');
@@ -438,27 +440,30 @@ export default function FeedsInventoryScreen() {
     const quantity = quantityText ? Number(purchaseForm.quantity) : null;
     const totalCostText = String(purchaseForm.unitCost).trim();
     const totalCost = totalCostText ? Number(purchaseForm.unitCost) : null;
-    const unitPricePerKg = totalCost !== null && Number.isFinite(quantity) && quantity > 0
-      ? Number((totalCost / quantity).toFixed(2))
-      : null;
 
     if (!feedType) errors.feedType = 'Feed type is required';
     if (!quantityText) errors.quantity = 'Quantity is required';
     else if (!Number.isFinite(quantity) || quantity <= 0) errors.quantity = 'Enter a quantity greater than 0';
     if (!purchaseForm.date) errors.date = 'Date is required';
-    if (totalCost !== null && (!Number.isFinite(totalCost) || totalCost < 0)) errors.unitCost = 'Enter a valid non-negative total price';
+    if (!totalCostText) errors.unitCost = 'Total purchase price is required';
+    else if (!Number.isFinite(totalCost) || totalCost < 0) errors.unitCost = 'Enter a valid non-negative total price';
+    else if (Math.abs(totalCost * 100 - Math.round(totalCost * 100)) > 1e-7) errors.unitCost = 'Use no more than two decimal places';
     setPurchaseErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
     try {
+      const idempotencyKey = purchaseIdempotencyKey.current || globalThis.crypto?.randomUUID?.();
+      if (!idempotencyKey) throw new Error('Secure purchase request IDs are unavailable in this browser.');
+      purchaseIdempotencyKey.current = idempotencyKey;
       const res = await fetch(`${API_BASE}/feeds/stock/update`, {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({
           feed_type: feedType,
           stock_quantity: quantity,
-          ...(unitPricePerKg === null ? {} : { unit_price: unitPricePerKg }),
-          last_updated: purchaseForm.date,
+          purchase_total_amount: totalCost,
+          purchase_date: purchaseForm.date,
+          idempotency_key: idempotencyKey,
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -466,12 +471,13 @@ export default function FeedsInventoryScreen() {
         throw new Error(json.message || `Failed to update stock (HTTP ${res.status})`);
       }
 
+      purchaseIdempotencyKey.current = null;
       setPurchaseErrors({});
-      alert(json.needsReview ? 'The save outcome is unclear. Check feed stock on the server before retrying.' : json.queued ? 'Feed purchase saved on this device; waiting to sync.' : 'Stock updated successfully!');
+      alert(json.needsReview ? 'The save outcome is unclear. Check feed stock on the server before retrying.' : json.duplicate ? 'This feed purchase was already recorded; inventory was not added twice.' : json.queued ? 'Feed purchase saved on this device; waiting to sync.' : 'Feed purchase recorded successfully.');
       setShowAddPurchase(false);
       setPurchaseForm({ feedType: '', quantity: '', unitCost: '', date: formatLocalDate() });
       void fetchFeedStock();
-      window.dispatchEvent(new Event('prepapig:financial-data-changed'));
+      notifyFinancialDataChanged();
     } catch (err) {
       setPurchaseErrors((current) => ({ ...current, form: err.message || 'Unable to save the feed purchase. Please try again.' }));
     }
@@ -1290,7 +1296,7 @@ export default function FeedsInventoryScreen() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-semibold text-gray-800 mb-2">Total Purchase Price (₱) <span className="text-gray-600 font-normal">(Optional)</span></label>
+                  <label className="block text-sm font-semibold text-gray-800 mb-2">Total Purchase Price (₱) <span className="text-red-700" aria-hidden="true">*</span></label>
                   <div className="relative">
                     <input
                       type="number"
@@ -1312,7 +1318,7 @@ export default function FeedsInventoryScreen() {
                   <p id="purchase-unit-cost-help" className="mt-2 text-xs text-gray-700">Enter the full price you paid; the per-kg price is calculated from the quantity.</p>
                   {purchaseForm.quantity && purchaseForm.unitCost && Number(purchaseForm.quantity) > 0 && Number.isFinite(Number(purchaseForm.unitCost)) && Number(purchaseForm.unitCost) >= 0 && (
                     <p className="mt-2 rounded-lg bg-emerald-50/80 px-3 py-2 text-sm font-semibold text-emerald-800">
-                      Calculated price: ₱{(Number(purchaseForm.unitCost) / Number(purchaseForm.quantity)).toFixed(2)} per kg
+                      Calculated price: ₱{(Number(purchaseForm.unitCost) / Number(purchaseForm.quantity)).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 6 })} per kg
                     </p>
                   )}
                 </div>
@@ -1322,6 +1328,7 @@ export default function FeedsInventoryScreen() {
                   <div className="relative">
                     <input
                       type="date"
+                      max={formatLocalDate()}
                       value={purchaseForm.date}
                       onChange={(e) => {
                         setPurchaseForm({ ...purchaseForm, date: e.target.value });

@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS public.pig_market_prices (
   provider text,
   raw_observation jsonb NOT NULL DEFAULT '{}'::jsonb,
   observation_key text GENERATED ALWAYS AS (
-    municipality || '|' || source_url || '|' || COALESCE(observed_date::text, 'unavailable') || '|' ||
+    municipality || '|' || source_url || '|' || COALESCE((observed_date - DATE '2000-01-01')::text, 'unavailable') || '|' ||
     COALESCE(price_min::text, 'unavailable') || '|' || COALESCE(price_max::text, 'unavailable') || '|' || price_type
   ) STORED,
   created_at timestamptz NOT NULL DEFAULT now(),

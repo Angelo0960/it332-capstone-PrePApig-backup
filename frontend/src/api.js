@@ -89,17 +89,15 @@ export const preloadInitialData = async () => {
     return payload.data || {};
   };
 
-  const [feedResult, vaccinationResult, analyticsResult, financialResult] = await Promise.allSettled([
+  const [feedResult, vaccinationResult, analyticsResult] = await Promise.allSettled([
     request('/feeds/overview'),
     request('/vaccinations/overview'),
     request(`/reports/analytics?${analyticsRange}`),
-    request(`/reports/financial?${analyticsRange}`),
   ]);
 
   const feed = feedResult.status === 'fulfilled' ? feedResult.value : null;
   const vaccination = vaccinationResult.status === 'fulfilled' ? vaccinationResult.value : null;
   const analytics = analyticsResult.status === 'fulfilled' ? analyticsResult.value : null;
-  const financial = financialResult.status === 'fulfilled' ? financialResult.value : null;
   const sourceBatches = feed?.batches || vaccination?.batches || analytics?.batches || [];
   const mappedBatches = mapOverviewBatches(sourceBatches);
 
@@ -128,10 +126,6 @@ export const preloadInitialData = async () => {
       expenses: analytics.expenses || [],
       feedStock: analytics.feedStock || [],
     });
-  }
-
-  if (financial) {
-    writeCache(`analytics-financial:${userKey}:Last 30 days:all`, financial);
   }
 };
 
