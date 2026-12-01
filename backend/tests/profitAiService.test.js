@@ -52,7 +52,7 @@ test('profit analysis sends schema-constrained Gemini JSON and parses the requir
   assert.equal(result.model, 'gemini-3.8-flash');
   assert.equal(result.financialPerformance.interpretation, 'Costs exceed estimated value.');
   assert.deepEqual(request.body.generationConfig, getProfitAnalysisGenerationConfig('gemini-3.8-flash'));
-  assert.equal(request.maxRetries, 1);
+  assert.equal(request.maxRetries, 0);
   assert.equal(request.timeoutMs, 30_000);
 });
 

@@ -39,7 +39,7 @@ test('uses the centralized OpenRouter result for feed forecast interpretation wi
   assert.equal(responseValidator({ ...structured, suggestion: 'Buy 10 bags.' }), false);
   assert.equal(responseValidator({ ...structured, fabricatedField: 'not part of the feed schema' }), false);
   assert.match(calls[0], /backend figures are authoritative/i);
-  assert.match(calls[0], /Do not calculate, change, round, or restate any numerical figure/);
+  assert.match(calls[0], /Do not calculate, change or round supplied figures/);
   assert.equal(result.provider, 'openrouter');
   assert.equal(result.model, '@preset/prep-a-pig');
   assert.equal(result.latencyMs, 123);
