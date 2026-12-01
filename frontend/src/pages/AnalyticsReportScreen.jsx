@@ -34,11 +34,13 @@ import backgroundImage from '../../src/assets/Gemini_Generated_Image_o4e5bbo4e5b
 import BottomNav from '../components/BottomNav';
 import ProfitAnalysisView from '../components/ProfitAnalysisView.jsx';
 import InventoryPurchaseBreakdown from '../components/InventoryPurchaseBreakdown.js';
+import BatchGrowthChart from '../components/BatchGrowthChart.js';
 // ─── IMPORT FROM CENTRAL api.js ───────────────────────────────
 import { API_BASE, getAuthHeaders } from '../api.js';
 import { formatCurrency, formatPricePerKg } from '../utils/formatters.js';
 import { getUserCacheKey, readCache, writeCache } from '../utils/cache.js';
 import { buildBatchDisplayNames } from '../utils/batchNames.js';
+import { buildBatchGrowthChartModel } from '../utils/batchGrowthChart.js';
 import { shouldResetFeedForecastAi } from '../utils/feedForecastAiState.js';
 import { getAiErrorMessage } from '../utils/aiErrorMessages.js';
 import { isCurrentAiRequest } from '../utils/aiRequestState.js';
@@ -55,6 +57,13 @@ import {
 
 const DEFAULT_PRICE_LOCATIONS = ['Lemery', 'Calaca', 'Tuy', 'Balayan', 'Lian', 'Nasugbu', 'Taal'];
 const DEFAULT_PRICE_POINTS = [];
+const EMPTY_BATCH_GROWTH_HISTORY = {
+  loading: true,
+  available: true,
+  batches: [],
+  data: [],
+  message: '',
+};
 const hasDisplayablePrice = (point) => {
   const price = Number(point?.pricePhpPerKg);
   const hasPrice = point?.pricePhpPerKg != null && Number.isFinite(price) && price > 0;
@@ -96,6 +105,9 @@ export default function AnalyticsReportsScreen() {
 
   // Data state
   const [batches, setBatches] = useState([]);
+  const [batchGrowthResult, setBatchGrowthResult] = useState({
+    ownerKey: null, loading: false, available: true, batches: [], data: [], message: '',
+  });
   const [batchTotalWeights, setBatchTotalWeights] = useState({});
   const [batchWeightLoading, setBatchWeightLoading] = useState(false);
   const [sales, setSales] = useState([]);
@@ -157,6 +169,10 @@ export default function AnalyticsReportsScreen() {
 
 
   const getDateQuery = () => getReportDateQuery(dateRange);
+  const growthOwnerKey = getUserCacheKey();
+  const batchGrowthHistory = batchGrowthResult.ownerKey === growthOwnerKey
+    ? batchGrowthResult
+    : EMPTY_BATCH_GROWTH_HISTORY;
   const financialBatch = selectedBatch === 'All Batches'
     ? null
     : batches.find((row) => row.batch_code === selectedBatch);
@@ -183,6 +199,15 @@ export default function AnalyticsReportsScreen() {
   const financialError = financialScope && financialRequestMatchesScope
     ? financialRequestState.error
     : null;
+  const growthSelectedBatchId = selectedBatch === 'All Batches'
+    ? null
+    : batches.find((batch) => batch.batch_code === selectedBatch)?.id ?? '';
+  const batchGrowthChartModel = useMemo(() => buildBatchGrowthChartModel({
+    history: batchGrowthHistory.data,
+    batches: batchGrowthHistory.batches,
+    displayNames: buildBatchDisplayNames(batches),
+    selectedBatchId: growthSelectedBatchId,
+  }), [batchGrowthHistory.data, batchGrowthHistory.batches, batches, growthSelectedBatchId]);
 
   useEffect(() => () => {
     aiAbortController.current?.abort();
@@ -526,6 +551,40 @@ export default function AnalyticsReportsScreen() {
     void fetchMarketHistory();
     return () => controller.abort();
   }, [dateRange]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${API_BASE}/reports/batch-growth-history`, {
+      headers: getAuthHeaders(),
+      signal: controller.signal,
+      cache: 'no-store',
+    }).then(async (response) => {
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error('Batch growth history could not be loaded.');
+      return result;
+    }).then((result) => {
+      if (controller.signal.aborted) return;
+      setBatchGrowthResult({
+        ownerKey: growthOwnerKey,
+        loading: false,
+        available: result.available !== false,
+        batches: Array.isArray(result.batches) ? result.batches : [],
+        data: Array.isArray(result.data) ? result.data : [],
+        message: result.message || '',
+      });
+    }).catch((requestError) => {
+      if (requestError.name === 'AbortError' || controller.signal.aborted) return;
+      setBatchGrowthResult({
+        ownerKey: growthOwnerKey,
+        loading: false,
+        available: false,
+        batches: [],
+        data: [],
+        message: 'Batch growth history could not be loaded. Please try again later.',
+      });
+    });
+    return () => controller.abort();
+  }, [growthOwnerKey]);
 
   useEffect(() => subscribeToFinancialDataChanges(() => {
     setFinancialRefreshKey((current) => current + 1);
@@ -1330,6 +1389,13 @@ export default function AnalyticsReportsScreen() {
               </div>
             </div>
           </div>
+
+          <BatchGrowthChart
+            model={batchGrowthChartModel}
+            loading={batchGrowthHistory.loading}
+            available={batchGrowthHistory.available}
+            message={batchGrowthHistory.message}
+          />
 
           {/* Live web pig price analysis */}
           <div className="bg-white/45 backdrop-blur-xl rounded-[1.75rem] border border-white/60 p-4 shadow-lg mb-4">

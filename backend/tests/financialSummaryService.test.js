@@ -174,13 +174,13 @@ test('fails when a computed summary cannot be persisted', async () => {
 
 test('financial report endpoint persists and returns the backend-computed summary', async () => {
   const rows = {
-    harvest_sales: [{ sale_date: '2026-11-02', revenue: '200', batch_id: 'batch-1' }],
-    expenses: [{ id: 'expense-1', expense_date: '2026-11-03', amount: '30', batch_id: 'batch-1', expense_type: 'Other' }],
-    feed_records: [{ id: 'feed-1', feeding_date: '2026-11-04', batch_id: 'batch-1', quantity_kg: '4', unit_price_at_usage: '5' }],
-    vaccination_records: [{ id: 'vax-1', vaccination_date: '2026-11-05', batch_id: 'batch-1', dosage: '2', price_per_dose_at_usage: '7' }],
-    inventory_purchases: [{ id: 'purchase-1', purchase_type: 'feed', item_name: 'Tmpbc5', quantity: '50', unit: 'kg', unit_price: '82.80', total_amount: '4140.00', purchase_date: '2026-11-06', expiry_date: null, inventory_reference: 'feed-stock-1', notes: null }],
-    pig_batches: [{ id: 'batch-1', pig_count: 2, status: 'Active', sale_price_per_kg: null }],
-    pigs: [{ batch_id: 'batch-1', weight: '20' }, { batch_id: 'batch-1', weight: '30' }],
+    harvest_sales: [{ sale_date: '2026-11-02', revenue: '2412479.81', batch_id: 'batch-1' }],
+    expenses: [],
+    feed_records: [{ id: 'feed-1', feeding_date: '2026-11-04', batch_id: 'batch-1', quantity_kg: '1', unit_price_at_usage: '97209.48' }],
+    vaccination_records: [{ id: 'vax-1', vaccination_date: '2026-11-05', batch_id: 'batch-1', dosage: '1', price_per_dose_at_usage: '369.63' }],
+    inventory_purchases: [{ id: 'purchase-1', purchase_type: 'feed', item_name: 'HPSPM', quantity: '250', unit: 'kg', unit_price: '42.00', total_amount: '10500.00', purchase_date: '2026-11-23', expiry_date: null, inventory_reference: 'feed-stock-1', notes: null }],
+    pig_batches: [{ id: 'batch-1', pig_count: 10, status: 'Active', sale_price_per_kg: null }],
+    pigs: Array.from({ length: 10 }, () => ({ batch_id: 'batch-1', weight: '298.963' })),
   };
   const storage = {
     queries: [],
@@ -216,7 +216,7 @@ test('financial report endpoint persists and returns the backend-computed summar
     query: {
       from: '2026-11-01',
       to: '2026-11-30',
-      selected_price_per_kg: '12',
+      selected_price_per_kg: '139.44',
       reference_price_per_kg: '10',
       price_source: 'Calaca',
     },
@@ -224,26 +224,37 @@ test('financial report endpoint persists and returns the backend-computed summar
 
   assert.equal(statusCode, 200);
   assert.equal(responseBody.success, true);
-  assert.equal(responseBody.data.financialSummary.totalRecordedCosts, 64);
-  assert.equal(responseBody.data.financialSummary.recordedExpenses, 4170);
-  assert.equal(responseBody.data.financialSummary.inventoryPurchaseExpenditure, 4140);
-  assert.equal(responseBody.data.financialSummary.feedPurchaseExpenditure, 4140);
+  assert.equal(responseBody.data.actualRevenue, 2412479.81);
+  assert.equal(responseBody.data.financialSummary.actualRevenue, 2412479.81);
+  assert.equal(responseBody.data.recordedExpenses, 10500);
+  assert.equal(responseBody.data.recordedProfit, 2401979.81);
+  assert.equal(responseBody.data.financialSummary.totalRecordedCosts, 97579.11);
+  assert.equal(responseBody.data.financialSummary.recordedExpenses, 10500);
+  assert.equal(responseBody.data.financialSummary.inventoryPurchaseExpenditure, 10500);
+  assert.equal(responseBody.data.financialSummary.feedPurchaseExpenditure, 10500);
+  assert.equal(responseBody.data.financialSummary.vaccineRestockingExpenditure, 0);
   assert.equal(responseBody.data.financialSummary.inventoryPurchaseTransactionCount, 1);
-  assert.equal(responseBody.data.financialSummary.inventoryPurchaseTransactions[0].itemName, 'Tmpbc5');
-  assert.equal(responseBody.data.monthly[0].expenses, 4170);
-  assert.equal(responseBody.data.expenseCount, 2);
+  assert.equal(responseBody.data.financialSummary.inventoryPurchaseTransactions[0].itemName, 'HPSPM');
+  assert.equal(responseBody.data.financialSummary.feedUsageCost, 97209.48);
+  assert.equal(responseBody.data.financialSummary.vaccineUsageCost, 369.63);
+  assert.equal(responseBody.data.financialSummary.operationalRecordedExpenses, 0);
+  assert.equal(responseBody.data.financialSummary.standingValue, 416874.01);
+  assert.equal(responseBody.data.financialSummary.standingValueLessCosts, 319294.9);
+  assert.equal(responseBody.data.monthly[0].expenses, 10500);
+  assert.equal(responseBody.data.expenseCount, 1);
   assert.deepEqual(responseBody.data.expenseRecords.map((row) => ({
     id: row.id,
     expense_type: row.expense_type,
     amount: row.amount,
     expense_date: row.expense_date,
+    description: row.description,
     source: row.source,
   })), [
-    { id: 'expense-1', expense_type: 'Other', amount: 30, expense_date: '2026-11-03', source: 'expenses' },
-    { id: 'inventory-purchase:purchase-1', expense_type: 'Feed purchase', amount: 4140, expense_date: '2026-11-06', source: 'inventory_purchases' },
+    { id: 'inventory-purchase:purchase-1', expense_type: 'Feed purchase', amount: 10500, expense_date: '2026-11-23', description: 'HPSPM', source: 'inventory_purchases' },
   ]);
-  assert.equal(responseBody.data.financialSummary.standingValue, 600);
-  assert.equal(responseBody.data.financialSummary.standingValueLessCosts, 536);
+  assert.deepEqual(responseBody.data.expenseBreakdown, [{ expense_type: 'Feed purchase', amount: 10500 }]);
+  assert.equal(responseBody.data.financialSummary.standingValue, 416874.01);
+  assert.equal(responseBody.data.financialSummary.standingValueLessCosts, 319294.9);
   assert.equal(responseBody.data.financialSummary.storedAt, storage.snapshot.updated_at);
   assert.equal(storage.snapshot.owner_id, 'owner-1');
   assert.ok(storage.queries.some(([, field, value]) => field === 'owner_id' && value === 'owner-1'));

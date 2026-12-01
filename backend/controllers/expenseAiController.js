@@ -13,14 +13,14 @@ const isDate = (value) => typeof value === 'string'
 const isUuid = (value) => typeof value === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 
-export const loadOwnerExpenseRecords = async ({ ownerId, from, to, batchId }) => {
+const readOwnerRows = async ({ storage, table, fields, dateField, ownerId, from, to, batchId = null }) => {
   const makeQuery = () => {
-    let query = supabase.from('expenses')
-      .select('expense_type,amount,expense_date')
+    let query = storage.from(table)
+      .select(fields)
       .eq('owner_id', ownerId)
-      .order('expense_date', { ascending: true });
-    if (from) query = query.gte('expense_date', from);
-    if (to) query = query.lte('expense_date', to);
+      .order(dateField, { ascending: true });
+    if (from) query = query.gte(dateField, from);
+    if (to) query = query.lte(dateField, to);
     if (batchId) query = query.eq('batch_id', batchId);
     return query;
   };
@@ -32,6 +32,25 @@ export const loadOwnerExpenseRecords = async ({ ownerId, from, to, batchId }) =>
     records.push(...(data || []));
     if (records.length > MAX_EXPENSE_AI_RECORDS || !data || data.length < pageSize) return records;
   }
+  return records;
+};
+
+export const loadOwnerExpenseRecords = async ({ ownerId, from, to, batchId, storage = supabase }) => {
+  const [expenses, purchases] = await Promise.all([
+    readOwnerRows({ storage, table: 'expenses', fields: 'expense_type,amount,expense_date', dateField: 'expense_date', ownerId, from, to, batchId }),
+    batchId
+      ? Promise.resolve([])
+      : readOwnerRows({ storage, table: 'inventory_purchases', fields: 'purchase_type,total_amount,purchase_date', dateField: 'purchase_date', ownerId, from, to }),
+  ]);
+  return [
+    ...expenses.map((row) => ({ ...row, source: 'expenses' })),
+    ...purchases.map((purchase) => ({
+      expense_type: purchase.purchase_type === 'feed' ? 'Feed purchase' : 'Vaccine restocking',
+      amount: purchase.total_amount,
+      expense_date: purchase.purchase_date,
+      source: 'inventory_purchases',
+    })),
+  ];
 };
 
 export const createExpenseAiAnalysisHandler = ({

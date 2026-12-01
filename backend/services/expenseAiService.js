@@ -72,7 +72,7 @@ export const buildExpenseAiSummary = (rows = [], { from = null, to = null, batch
   if (incompleteCount) limitations.push('Some stored expense rows have invalid amounts and were excluded from the summary.');
   if (validCount === 0) limitations.push('No valid recorded expense amounts are available for this selection.');
   return {
-    source: 'owner-scoped recorded expense rows',
+    source: 'owner-scoped expense and inventory purchase rows',
     period: from && to ? { from, to } : null,
     scope: batchId ? 'selected batch' : 'whole farm',
     totalRecordedCostsPhp: roundMoney(total),
