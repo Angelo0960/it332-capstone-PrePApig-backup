@@ -45,7 +45,6 @@ export const buildBatchGrowthChartModel = ({
         dataKey,
         source,
         sourceLabel,
-        strokeDasharray: source === 'estimated' ? '6 4' : undefined,
       });
 
       for (const row of sourceRows) {

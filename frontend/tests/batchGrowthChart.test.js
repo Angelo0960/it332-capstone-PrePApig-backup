@@ -24,14 +24,15 @@ const history = [
 test('builds numeric-age series for each batch and distinguishes estimates', () => {
   const model = buildBatchGrowthChartModel({ history, batches, displayNames });
 
-  assert.deepEqual(model.series.map(({ batchId, name, source, sourceLabel, strokeDasharray }) => ({
-    batchId, name, source, sourceLabel, strokeDasharray,
+  assert.deepEqual(model.series.map(({ batchId, name, source, sourceLabel }) => ({
+    batchId, name, source, sourceLabel,
   })), [
-    { batchId: 'batch-a', name: 'Batch 01 · Measured', source: 'measured', sourceLabel: 'Measured weight', strokeDasharray: undefined },
-    { batchId: 'batch-a', name: 'Batch 01 · Batch-start baseline', source: 'baseline', sourceLabel: 'Verified batch-start baseline', strokeDasharray: undefined },
-    { batchId: 'batch-a', name: 'Batch 01 · FCR estimate', source: 'estimated', sourceLabel: 'FCR-based estimate', strokeDasharray: '6 4' },
-    { batchId: 'batch-b', name: 'Batch 02 · FCR estimate', source: 'estimated', sourceLabel: 'FCR-based estimate', strokeDasharray: '6 4' },
+    { batchId: 'batch-a', name: 'Batch 01 · Measured', source: 'measured', sourceLabel: 'Measured weight' },
+    { batchId: 'batch-a', name: 'Batch 01 · Batch-start baseline', source: 'baseline', sourceLabel: 'Verified batch-start baseline' },
+    { batchId: 'batch-a', name: 'Batch 01 · FCR estimate', source: 'estimated', sourceLabel: 'FCR-based estimate' },
+    { batchId: 'batch-b', name: 'Batch 02 · FCR estimate', source: 'estimated', sourceLabel: 'FCR-based estimate' },
   ]);
+  assert.ok(model.series.every((item) => !item.strokeDasharray));
   assert.notEqual(model.series[0].color, model.series[3].color);
   assert.deepEqual(model.data.map(({ age_days }) => age_days), [0, 2, 12]);
   const ageTwelve = model.data.find(({ age_days }) => age_days === 12);
@@ -74,8 +75,11 @@ test('renders requested chart title, subtitle, axes, and measured/estimate legen
   assert.match(html, /Batch 01 · Measured/);
   assert.match(html, /Batch 01 · FCR estimate/);
   assert.match(html, /Batch 01 · Batch-start baseline/);
+  assert.match(html, /All series use solid lines/i);
+  assert.match(html, /border-bottom:2px solid/);
+  assert.doesNotMatch(html, /border-bottom:2px dashed/);
   assert.match(html, /verified batch-start baselines/i);
-  assert.match(html, /FCR-based estimates derived from recorded feed usage and are not physical weigh-ins/i);
+  assert.match(html, /FCR-based estimates are derived from recorded feed usage and are not physical weigh-ins/i);
 });
 
 test('tooltip identifies batch, age, average weight, and source', () => {

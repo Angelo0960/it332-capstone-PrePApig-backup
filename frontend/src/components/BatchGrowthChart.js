@@ -48,14 +48,14 @@ export default function BatchGrowthChart({ model = { series: [], data: [] }, loa
               series.map((item) => h('span', { className: 'inline-flex items-center gap-1.5', key: `${item.batchId}-${item.source}` }, [
                 h('span', {
                   className: 'inline-block w-5',
-                  style: { borderBottom: `2px ${item.strokeDasharray ? 'dashed' : 'solid'} ${item.color}` },
+                  style: { borderBottom: `2px solid ${item.color}` },
                   'aria-hidden': 'true',
                   key: 'swatch',
                 }),
                 item.name,
               ])),
             ),
-            h('div', { role: 'img', 'aria-label': 'Line chart. X-axis: Age (days). Y-axis: Average Weight (kg/pig). Solid lines show measured weights and verified batch-start baselines; dashed lines show FCR-based estimates for each batch.', key: 'plot' },
+            h('div', { role: 'img', 'aria-label': 'Line chart. X-axis: Age (days). Y-axis: Average Weight (kg/pig). All series use solid lines; the legend and tooltip identify measured weights, verified batch-start baselines, and FCR-based estimates for each batch.', key: 'plot' },
               h(ResponsiveContainer, { width: '100%', height: 260 },
                 h(LineChart, { data, margin: { top: 8, right: 12, left: 4, bottom: 22 } }, [
                   h(CartesianGrid, { strokeDasharray: '3 3', stroke: '#E5E7EB', vertical: false, key: 'grid' }),
@@ -75,7 +75,6 @@ export default function BatchGrowthChart({ model = { series: [], data: [] }, loa
                     name: item.name,
                     stroke: item.color,
                     strokeWidth: 2.5,
-                    strokeDasharray: item.strokeDasharray,
                     isAnimationActive: false,
                     dot: { r: 3 },
                     activeDot: { r: 5 },
@@ -85,7 +84,7 @@ export default function BatchGrowthChart({ model = { series: [], data: [] }, loa
                 ]),
               ),
             ),
-            h('p', { className: 'mt-2 text-[10px] leading-4 text-gray-600', key: 'note' }, 'Solid lines show measured weights and verified batch-start baselines; dashed lines show FCR-based estimates derived from recorded feed usage and are not physical weigh-ins. Only verified baselines are included; missing ages are not interpolated.'),
+            h('p', { className: 'mt-2 text-[10px] leading-4 text-gray-600', key: 'note' }, 'All series use solid lines. FCR-based estimates are derived from recorded feed usage and are not physical weigh-ins; the legend and tooltip identify each source. Only verified baselines are included; missing ages are not interpolated.'),
           ]),
   ]);
 }
