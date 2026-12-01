@@ -33,6 +33,7 @@ import {
 import backgroundImage from '../../src/assets/Gemini_Generated_Image_o4e5bbo4e5bbo4e5.webp';
 import BottomNav from '../components/BottomNav';
 import ProfitAnalysisView from '../components/ProfitAnalysisView.jsx';
+import AIInterpretation from '../components/AIInterpretation.jsx';
 import InventoryPurchaseBreakdown from '../components/InventoryPurchaseBreakdown.js';
 import BatchGrowthChart from '../components/BatchGrowthChart.js';
 import FeedForecastPlanSummary from '../components/FeedForecastPlanSummary.js';
@@ -1585,12 +1586,10 @@ export default function AnalyticsReportsScreen() {
 
             {feedForecastAi && (
               <div className="bg-white/90 border border-[#ffd1df] rounded-xl p-4 mb-3 shadow-sm">
-                <div className="flex items-center justify-between gap-2 mb-2"><span className="text-sm font-bold text-[#ad1457]">AI Interpretation</span><span className="text-[10px] uppercase font-bold text-[#f5125d]">{feedForecastAi.riskLevel || 'unknown'} risk</span></div>
+                <div className="flex items-center justify-between gap-2 mb-2"><span className="text-sm font-bold text-[#ad1457]">AI Feed Forecast Interpretation</span><span className="text-[10px] uppercase font-bold text-[#f5125d]">{feedForecastAi.riskLevel || 'unknown'} risk</span></div>
                 {(feedForecastAi._scopeKey !== `${selectedBatch}:${dateRange}` || analysisIsOlder(feedForecastAi, hashAnalysisInputs(feedForecast))) && <p className="mb-2 text-xs text-amber-700">Previous analysis — report inputs may have changed.</p>}
                 {feedForecastAi.generatedAt && <p className="mb-2 text-[10px] text-gray-500">Generated {new Date(feedForecastAi.generatedAt).toLocaleString()}</p>}
-                <p className="text-left text-sm leading-6 text-[#252838] mb-3">{feedForecastAi.analysis}</p>
-                <p className="text-left text-sm leading-6 text-[#252838]"><strong className="text-[#ad1457]">Suggestion:</strong> {feedForecastAi.suggestion}</p>
-                {feedForecastAi.actions?.length > 0 && <ul className="list-disc pl-4 mt-3 text-[10px] text-[#555B6E]">{feedForecastAi.actions.map((action) => <li key={action}>{action}</li>)}</ul>}
+                <AIInterpretation analysis={feedForecastAi} kind="feed" />
               </div>
             )}
             {feedForecastAiError && <p className="text-[10px] text-amber-800 mb-2">AI suggestion unavailable: {feedForecastAiError}</p>}
@@ -1676,7 +1675,7 @@ export default function AnalyticsReportsScreen() {
 
             <div className="bg-white/55 border border-[#ffd1df] rounded-xl p-4 mt-4 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                <h4 className="text-sm font-bold text-[#ad1457]">AI Estimated Profit Analysis</h4>
+                <h4 className="text-sm font-bold text-[#ad1457]">AI Financial Interpretation</h4>
                 <button type="button" onClick={() => void generateProfitAiAnalysis()} disabled={profitAiLoading || loading || batchWeightLoading || (!financial && !batches.length)} className="rounded-lg bg-[#ad1457] px-3 py-2 text-[10px] font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">{profitAiLoading ? 'Generating…' : 'Generate AI analysis'}</button>
                 {['low', 'medium', 'high'].includes(String(profitAiResult?.aiAnalysis?.riskLevel || '').toLowerCase()) && (
                   <span className="text-[10px] uppercase font-bold text-[#f5125d]">
@@ -1684,7 +1683,7 @@ export default function AnalyticsReportsScreen() {
                   </span>
                 )}
               </div>
-              <p className="text-[10px] text-[#6B7280] mb-3">Standing value is an estimate; period-cost recovery is not full-lifecycle break-even.</p>
+
               {profitAiLoading && <p className="text-sm text-gray-600">Analyzing financial results…</p>}
               {profitAiError && <p className="text-sm text-amber-800">{profitAiError}</p>}
               {analysisIsOlder(profitAiResult, currentProfitKey) && <p className="text-xs text-amber-700">Previous analysis — report inputs may have changed.</p>}
