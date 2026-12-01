@@ -103,12 +103,18 @@ const requestProvider = async ({ prompt, fetchImpl = fetch, validateResponse, ge
   return { structured, provider: result.provider, model: result.model, latencyMs: result.latencyMs ?? null };
 };
 
-const narrativeContainsNumericFigure = (structured = {}) => {
-  const fields = [structured.analysis, structured.suggestion, ...(Array.isArray(structured.actions) ? structured.actions : []), ...(Array.isArray(structured.limitations) ? structured.limitations : [])].filter((value) => value != null);
-  return fields.some((value) => typeof value !== 'string' || /[0-9₀-₉]|[₱$€£]/u.test(value));
+const narrativeNumbersAreSupported = (structured, context) => {
+  const numbers = new Set();
+  const collect = value => {
+    if (typeof value === 'number' && Number.isFinite(value)) numbers.add(value);
+    else if (value && typeof value === 'object') Object.values(value).forEach(collect);
+  };
+  collect(context);
+  const fields = [structured.analysis, structured.suggestion, ...structured.actions, ...structured.limitations];
+  return fields.every(text => [...text.matchAll(/-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?/g)].every(([token]) => numbers.has(Number(token.replace(/[,%]/g, '')))));
 };
 
-const validateFeedAnalysis = (structured) => structured
+const validateFeedAnalysis = (structured, context) => structured
   && typeof structured.analysis === 'string' && structured.analysis.trim().length > 0
   && Object.keys(structured).every((key) => ['analysis', 'suggestion', 'riskLevel', 'actions', 'limitations'].includes(key))
   && typeof structured.suggestion === 'string' && structured.suggestion.trim().length > 0
@@ -117,7 +123,10 @@ const validateFeedAnalysis = (structured) => structured
   && structured.actions.every((item) => typeof item === 'string' && item.trim().length > 0)
   && Array.isArray(structured.limitations)
   && structured.limitations.every((item) => typeof item === 'string' && item.trim().length > 0)
-  && !narrativeContainsNumericFigure(structured);
+  && structured.actions.length <= 3
+  && structured.limitations.length <= 1
+  && `${structured.analysis} ${structured.suggestion}`.trim().split(/\s+/).length <= 100
+  && narrativeNumbersAreSupported(structured, context);
 
 const validateForecastCalculations = (forecast) => {
   const metrics = forecast?.calculatedMetrics;
@@ -169,8 +178,8 @@ const generateFeedForecastAnalysisUncached = async ({ forecast, feedStocks = nul
     'Start the analysis by interpreting the forecast itself: compare recent history with the forecast direction and uncertainty where supported, and explain the practical meaning before mentioning stock coverage.',
     'Write analysis as a concise paragraph about expected feed consumption and its practical meaning. Write suggestion as a second concise paragraph explaining stock coverage, shortage implications and purchasing priorities. Keep both paragraphs together under 100 words; avoid repeating ideas.',
     'Keep actions to at most three distinct actionable items, and include at most one concise material limitation.',
-    'Do not calculate, change, round, or restate any numerical figure in your prose.',
-    'Do not include digits, currency amounts, percentages, dates, bag counts, feed-code identifiers, or numbers written as words in analysis, suggestion, actions, or limitations. The application displays authoritative figures separately.',
+    'Include the exact backend forecast quantity and explain what it means for planning. In the second paragraph cite available matched stock and shortfall quantities and explain purchasing priorities. Do not calculate, change or round supplied figures.',
+    'Use verified numerical quantities in the two paragraphs; keep recommendations qualitative and concise. Avoid numeric feed-code identifiers and dates in prose. Never imply unmatched stock can cover a ration shortage.',
     'If the reconciliation status is partial, explain that the overall plan is incomplete and ask the farmer to verify the missing feed history before acting on the total.',
     'Use the supplied explicit ration-code-to-feed-stage mapping to interpret each forecast with its matching recorded feed stock. Do not infer any other mappings.',
     'Analyze each ration forecast independently. Do not make stock or shortage claims for unmapped ration codes, incomplete forecasts, or unavailable stock data.',
@@ -184,10 +193,10 @@ const generateFeedForecastAnalysisUncached = async ({ forecast, feedStocks = nul
   const { structured, provider, model, latencyMs } = await requestProviderImpl({
     prompt,
     fetchImpl,
-    validateResponse: validateFeedAnalysis,
+    validateResponse: value => validateFeedAnalysis(value, { forecast, stockContext: deterministicStockContext }),
     generationConfig: getFeedForecastGenerationConfig(),
   });
-  if (!validateFeedAnalysis(structured)) {
+  if (!validateFeedAnalysis(structured, { forecast, stockContext: deterministicStockContext })) {
     throw new AiProviderError('provider_error', { provider, model });
   }
   return {
@@ -213,7 +222,7 @@ export const generateFeedForecastAnalysis = async ({ ownerId, cacheScope, foreca
     feature: 'feed_forecast',
     model: getAiProviderCacheModel(),
     cacheScope: scope,
-    promptVersion: 'feed-forecast-v6-narrative',
+    promptVersion: 'feed-forecast-v7-grounded-ai',
     sourceData: { forecast, feedStocks, stockContext },
     generate: () => generateFeedForecastAnalysisUncached({ forecast, feedStocks, stockContext, fetchImpl, requestProviderImpl }),
   });
