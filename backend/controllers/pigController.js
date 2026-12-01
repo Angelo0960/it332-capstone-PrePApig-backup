@@ -27,15 +27,38 @@ const mutatePig = async (ownerId, action, pigId, pig) => {
 // ===== BATCH CRUD =====
 export const getNextBatchId = async (req, res) => {
     try {
+        const ownerId = req.user?.id;
+
+        if (!ownerId) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required.'
+            });
+        }
+
         const { data, error } = await supabase
             .from('pig_identifier_batch_counters')
             .select('last_batch_number')
-            .eq('scope_owner_id', req.user.id)
+            .eq('scope_owner_id', ownerId)
             .maybeSingle();
 
-        if (error) throw error;
+        if (error) {
+            console.error('Batch counter query failed:', {
+                code: error.code,
+                message: error.message,
+                details: error.details,
+                hint: error.hint
+            });
 
-        const nextNumber = Number(data?.last_batch_number ?? 0) + 1;
+            throw error;
+        }
+
+        const lastNumber = Number(data?.last_batch_number ?? 0);
+        const nextNumber = lastNumber + 1;
+
+        if (!Number.isInteger(lastNumber) || lastNumber < 0) {
+            throw new Error('Invalid batch counter.');
+        }
 
         if (nextNumber > 999) {
             return res.status(409).json({
@@ -44,7 +67,9 @@ export const getNextBatchId = async (req, res) => {
             });
         }
 
-        return res.json({
+        res.setHeader('Cache-Control', 'no-store');
+
+        return res.status(200).json({
             success: true,
             data: {
                 batch_number: nextNumber,
@@ -52,6 +77,7 @@ export const getNextBatchId = async (req, res) => {
                 pig_id_prefix: `PIG-${String(nextNumber).padStart(3, '0')}`
             }
         });
+
     } catch (error) {
         console.error('Error fetching next batch ID:', error);
 
