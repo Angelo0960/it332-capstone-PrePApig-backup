@@ -180,6 +180,8 @@ export default function DashboardScreen() {
   const [error, setError] = useState(null);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showAddBatch, setShowAddBatch] = useState(false);
+  const [nextBatchId, setNextBatchId] = useState(null);
+const [batchIdLoading, setBatchIdLoading] = useState(false);
   const [isAddingBatch, setIsAddingBatch] = useState(false);
   const [showBreedOptions, setShowBreedOptions] = useState(false);
   const [batchFieldErrors, setBatchFieldErrors] = useState({});
@@ -256,7 +258,52 @@ export default function DashboardScreen() {
   };
   const user = getUserFromToken();
 
+// ---------- Fetch next Batch ID ----------
+useEffect(() => {
+  if (!showAddBatch) return;
 
+  const controller = new AbortController();
+
+  setNextBatchId(null);
+  setBatchIdLoading(true);
+
+  const fetchNextBatchId = async () => {
+    try {
+      const response = await fetch(
+        `${API_BASE}/pigs/next-id`,
+        {
+          headers: getAuthHeaders(),
+          cache: 'no-store',
+          signal: controller.signal,
+        }
+      );
+
+      const json = await response.json();
+
+      if (!response.ok || !json.success) {
+        throw new Error('Unable to retrieve Batch ID');
+      }
+
+      if (!controller.signal.aborted) {
+        setNextBatchId(json.data);
+      }
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        console.error('Batch ID preview failed:', error);
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setBatchIdLoading(false);
+      }
+    }
+  };
+
+  fetchNextBatchId();
+
+  return () => controller.abort();
+}, [showAddBatch, user?.id]);
+
+// Match the existing feed-stage transitions:
   // Match the existing feed-stage transitions: Super Biik through day 28,
   // Starter from day 29, Grower from day 71, and Finisher from day 106.
   const getFeedTypeForAge = (day) => {
@@ -1059,9 +1106,26 @@ export default function DashboardScreen() {
               </div>
 
               <div className="add-batch-modal-content p-5 space-y-4">
-                <div className="text-xs text-gray-700 mb-2">
-                  Batch name will be assigned automatically when the batch is saved.
-                </div>
+                <div>
+  <label className="block text-sm font-semibold text-gray-800 mb-2">
+    Batch ID
+  </label>
+
+  <input
+    type="text"
+    readOnly
+    value={
+      batchIdLoading
+        ? 'Loading...'
+        : nextBatchId?.batch_code || 'Assigned upon saving'
+    }
+    className="w-full px-4 py-3 rounded-xl bg-white/70 text-gray-900 font-semibold cursor-not-allowed"
+  />
+
+  <p className="text-xs text-gray-700 mt-2">
+    Preview only. Final Batch ID is confirmed upon registration.
+  </p>
+</div>
 
                 <div>
                   <label className="block text-sm font-semibold text-gray-800 mb-2">
