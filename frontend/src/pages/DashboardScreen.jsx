@@ -181,7 +181,9 @@ export default function DashboardScreen() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showAddBatch, setShowAddBatch] = useState(false);
   const [nextBatchId, setNextBatchId] = useState(null);
-const [batchIdLoading, setBatchIdLoading] = useState(false);
+  const [batchIdLoading, setBatchIdLoading] = useState(false);
+  const [batchIdError, setBatchIdError] = useState(null);
+  const [batchIdRetry, setBatchIdRetry] = useState(0);
   const [isAddingBatch, setIsAddingBatch] = useState(false);
   const [showBreedOptions, setShowBreedOptions] = useState(false);
   const [batchFieldErrors, setBatchFieldErrors] = useState({});
@@ -258,52 +260,55 @@ const [batchIdLoading, setBatchIdLoading] = useState(false);
   };
   const user = getUserFromToken();
 
-// ---------- Fetch next Batch ID ----------
-useEffect(() => {
-  if (!showAddBatch) return;
-
-  const controller = new AbortController();
-
-  setNextBatchId(null);
-  setBatchIdLoading(true);
-
-  const fetchNextBatchId = async () => {
-    try {
-      const response = await fetch(
-        `${API_BASE}/pigs/next-id`,
-        {
+  // ---------- Fetch next Batch ID ----------
+  useEffect(() => {
+    if (!showAddBatch) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    setNextBatchId(null);
+    setBatchIdError(null);
+    setBatchIdLoading(true);
+    const timeout = setTimeout(() => controller.abort(), 30000);
+    const fetchNextBatchId = async () => {
+      try {
+        const response = await fetch(`${API_BASE}/pigs/next-id`, {
+          method: 'GET',
           headers: getAuthHeaders(),
           cache: 'no-store',
           signal: controller.signal,
+        });
+        const json = await response.json().catch(() => ({}));
+        if (!response.ok || !json.success || !json.data?.batch_code) {
+          throw new Error(json.message || `Batch ID request failed (${response.status})`);
         }
-      );
-
-      const json = await response.json();
-
-      if (!response.ok || !json.success) {
-        throw new Error('Unable to retrieve Batch ID');
+        if (!cancelled) setNextBatchId(json.data);
+      } catch (error) {
+        if (!cancelled) {
+          setNextBatchId(null);
+          setBatchIdError(controller.signal.aborted ? 'Batch ID request timed out.' : error.message);
+          console.error('Batch ID preview failed:', error);
+        }
+      } finally {
+        clearTimeout(timeout);
+        if (!cancelled) setBatchIdLoading(false);
       }
+    };
+    void fetchNextBatchId();
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [showAddBatch, user?.id, batchIdRetry]);
 
-      if (!controller.signal.aborted) {
-        setNextBatchId(json.data);
-      }
-    } catch (error) {
-      if (error.name !== 'AbortError') {
-        console.error('Batch ID preview failed:', error);
-      }
-    } finally {
-      if (!controller.signal.aborted) {
-        setBatchIdLoading(false);
-      }
-    }
-  };
+  const previewPigCount = Number(newBatch.pig_count);
+  const previewPigPrefix = nextBatchId?.pig_id_prefix;
+  const pigIdPreview = previewPigPrefix && Number.isInteger(previewPigCount) && previewPigCount >= 1 && previewPigCount <= 999
+    ? previewPigCount === 1
+      ? `${previewPigPrefix}-001`
+      : `${previewPigPrefix}-001 — ${previewPigPrefix}-${String(previewPigCount).padStart(3, '0')}`
+    : previewPigPrefix ? `${previewPigPrefix}-NNN` : 'PIG-BBB-NNN';
 
-  fetchNextBatchId();
-
-  return () => controller.abort();
-}, [showAddBatch, user?.id]);
-
-// Match the existing feed-stage transitions:
   // Match the existing feed-stage transitions: Super Biik through day 28,
   // Starter from day 29, Grower from day 71, and Finisher from day 106.
   const getFeedTypeForAge = (day) => {
@@ -1125,6 +1130,12 @@ useEffect(() => {
   <p className="text-xs text-gray-700 mt-2">
     Preview only. Final Batch ID is confirmed upon registration.
   </p>
+  {batchIdError && (
+    <div className="mt-2 text-xs text-red-700" role="status">
+      {batchIdError}{' '}
+      <button type="button" className="font-semibold underline" onClick={() => setBatchIdRetry(n => n + 1)}>Retry</button>
+    </div>
+  )}
 </div>
 
                 <div>
@@ -1152,9 +1163,9 @@ useEffect(() => {
                   </div>
                   <FieldError id="pig-count-error" message={batchFieldErrors.pig_count} />
                   <div className="mt-2 rounded-xl border border-white/40 bg-white/25 px-3 py-2">
-                    <p className="m-0 text-xs font-semibold text-gray-700">Pig ID format</p>
-                    <p className="m-0 pig-identifier-display">PIG-BBB-NNN</p>
-                    <p className="m-0 mt-1 text-xs text-gray-600">Each pig receives its ID automatically after registration.</p>
+                    <p className="m-0 text-xs font-semibold text-gray-700">Pig ID Preview</p>
+                    <p className="m-0 pig-identifier-display">{pigIdPreview}</p>
+                    <p className="m-0 mt-1 text-xs text-gray-600">Final Pig IDs are assigned automatically upon registration.</p>
                   </div>
                 </div>
 
