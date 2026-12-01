@@ -183,6 +183,7 @@ export default function DashboardScreen() {
   const [isAddingBatch, setIsAddingBatch] = useState(false);
   const [showBreedOptions, setShowBreedOptions] = useState(false);
   const [batchFieldErrors, setBatchFieldErrors] = useState({});
+  const [batchRegistrationNotice, setBatchRegistrationNotice] = useState(null);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [currentBatchIndex, setCurrentBatchIndex] = useState(0);
   const [ageTick, setAgeTick] = useState(0);
@@ -611,7 +612,12 @@ export default function DashboardScreen() {
   // ---------- Handle adding a batch ----------
   const validateBatchFields = () => {
     const errors = {};
-    if (!String(newBatch.pig_count).trim()) errors.pig_count = 'Number of pigs is required';
+    const pigCountText = String(newBatch.pig_count).trim();
+    const pigCount = Number(pigCountText);
+    if (!pigCountText) errors.pig_count = 'Number of pigs is required';
+    else if (!Number.isSafeInteger(pigCount) || pigCount < 0 || pigCount > 999) {
+      errors.pig_count = 'Enter a whole number from 0 to 999 for the Pig ID format';
+    }
     if (!String(newBatch.breed).trim()) errors.breed = 'Breed is required';
     if (newBatch.age_on_acquisition === '') errors.age_on_acquisition = 'Pig age is required';
     if (!String(newBatch.start_weight).trim()) errors.start_weight = 'Start weight is required';
@@ -647,6 +653,12 @@ export default function DashboardScreen() {
       }
       if (json.success) {
         const createdBatch = json.data;
+        const generatedPigIds = Array.isArray(createdBatch?.pig_identifiers) ? createdBatch.pig_identifiers : [];
+        setBatchRegistrationNotice(json.queued
+          ? { pending: true }
+          : generatedPigIds.length > 0
+            ? { first: generatedPigIds[0], last: generatedPigIds[generatedPigIds.length - 1], count: generatedPigIds.length }
+            : null);
         if (createdBatch?.id) {
           const createdDay = getCurrentBatchDay(createdBatch);
           const savedPrice = Number(localStorage.getItem(`prepapig:${getUserCacheKey()}:selected-price-per-kg`));
@@ -790,6 +802,26 @@ export default function DashboardScreen() {
           onTouchEnd={handleTouchEnd}
           onTouchCancel={handleTouchCancel}
         >
+          {batchRegistrationNotice && (
+            <div role="status" className="col-span-full mb-3 rounded-xl border border-emerald-700/20 bg-emerald-50/90 px-4 py-3 text-sm text-emerald-950 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <p className="m-0">
+                  {batchRegistrationNotice.pending ? (
+                    'Batch saved offline. Pig IDs will appear after sync.'
+                  ) : (
+                    <>
+                      Pig IDs assigned: <span className="pig-identifier-display">{batchRegistrationNotice.first}</span>
+                      {batchRegistrationNotice.count > 1 && <> – <span className="pig-identifier-display">{batchRegistrationNotice.last}</span></>}
+                      {' '}({batchRegistrationNotice.count} pigs). Open individual pigs to view each ID.
+                    </>
+                  )}
+                </p>
+                <button type="button" aria-label="Dismiss Pig ID registration notice" onClick={() => setBatchRegistrationNotice(null)} className="shrink-0 rounded p-1 hover:bg-emerald-100">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
           {!loading && batches.length === 0 && (
             <div className="col-span-full row-span-full flex min-h-[55vh] w-full items-center justify-center py-8 lg:min-h-0">
               <section
@@ -1038,6 +1070,9 @@ export default function DashboardScreen() {
                   <div className="relative">
                     <input
                       type="number"
+                      min="0"
+                      max="999"
+                      step="1"
                       value={newBatch.pig_count}
                       onChange={(e) => {
                         setNewBatch({ ...newBatch, pig_count: e.target.value });
@@ -1052,6 +1087,11 @@ export default function DashboardScreen() {
                     {batchFieldErrors.pig_count && <AlertTriangle className="absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 text-red-600" aria-hidden="true" />}
                   </div>
                   <FieldError id="pig-count-error" message={batchFieldErrors.pig_count} />
+                  <div className="mt-2 rounded-xl border border-white/40 bg-white/25 px-3 py-2">
+                    <p className="m-0 text-xs font-semibold text-gray-700">Pig ID format</p>
+                    <p className="m-0 pig-identifier-display">PIG-BBB-NNN</p>
+                    <p className="m-0 mt-1 text-xs text-gray-600">Each pig receives its ID automatically after registration.</p>
+                  </div>
                 </div>
 
                 <div>

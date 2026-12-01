@@ -26,7 +26,7 @@ export default function PigWeightHistoryTable({ pig }) {
   return h('div', { className: 'w-full overflow-hidden rounded-xl border border-gray-200 bg-white' },
     [
       h('table', { className: 'w-full table-fixed text-left text-xs sm:text-sm', key: 'table' }, [
-      h('caption', { className: 'sr-only', key: 'caption' }, `Weight history for pig ${pig?.id || 'unknown'}`),
+      h('caption', { className: 'sr-only', key: 'caption' }, `Weight history for pig ${pig?.pig_identifier || 'unknown'}`),
       h('colgroup', { key: 'columns' }, ['30%', '15%', '25%', '30%'].map((width, index) => h('col', {
         style: { width },
         key: index,

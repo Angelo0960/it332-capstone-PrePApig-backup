@@ -24,6 +24,7 @@ export default function BatchPigsScreen() {
   const [batchName, setBatchName] = useState('');
   const [liveWeightPrice, setLiveWeightPrice] = useState(DEFAULT_LIVEWEIGHT_PRICE_PER_KG);
   const [error, setError] = useState(null);
+  const [registrationNotice, setRegistrationNotice] = useState(null);
 
   // Modal states
   const [showAddModal, setShowAddModal] = useState(false);
@@ -115,6 +116,9 @@ export default function BatchPigsScreen() {
       if (!res.ok) throw new Error('Failed to add pig');
       const json = await res.json();
       if (json.success) {
+        setRegistrationNotice(json.queued
+          ? { pending: true }
+          : json.data?.pig_identifier ? { identifier: json.data.pig_identifier } : null);
         if (json.queued && json.data) {
           setPigs((current) => {
             const nextPigs = [json.data, ...current];
@@ -329,6 +333,15 @@ export default function BatchPigsScreen() {
 
         {/* Pig List */}
         <div className="order-1 flex-1 min-h-0 overflow-y-auto mobile-page-content px-4 md:px-8 lg:px-12 pb-24">
+          {registrationNotice && (
+            <div role="status" className="mb-3 rounded-xl border border-green-700/20 bg-green-100/70 px-3 py-2 text-sm text-green-900">
+              {registrationNotice.identifier ? (
+                <p className="m-0">Pig registered: <span className="pig-identifier-display">{registrationNotice.identifier}</span></p>
+              ) : (
+                <p className="m-0">Pig saved offline. Its Pig ID will appear after sync.</p>
+              )}
+            </div>
+          )}
           <h2 className="text-lg font-bold text-gray-900 mb-3">Pigs</h2>
           {loading ? (
             <div className="flex items-center justify-center h-40 text-gray-600">Loading...</div>
@@ -351,6 +364,12 @@ export default function BatchPigsScreen() {
                   <div className="flex items-start justify-between">
                     <div>
                       <div className="font-semibold text-gray-900">{pig.weight} kg</div>
+                      <div className="mt-1">
+                        <span className="text-xs text-gray-700">Pig ID </span>
+                        {pig.pig_identifier
+                          ? <span className="pig-identifier-display">{pig.pig_identifier}</span>
+                          : <span className="text-xs text-gray-600">pending sync</span>}
+                      </div>
                       <div className="text-xs text-gray-600">
                         Health:{' '}
                         <span
@@ -421,6 +440,11 @@ export default function BatchPigsScreen() {
                   className="w-full px-4 py-3 rounded-xl bg-white/40 backdrop-blur-lg border border-white/50 text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-green-500/50 transition-all"
                 />
               </div>
+              <div className="rounded-xl border border-white/40 bg-white/25 px-3 py-2">
+                <label className="block text-sm font-semibold text-gray-800">Pig ID format</label>
+                <div className="pig-identifier-display">PIG-BBB-NNN</div>
+                <p className="text-xs text-gray-600 mt-1">Generated automatically when this pig is saved.</p>
+              </div>
               <div>
                 <label className="block text-sm font-semibold text-gray-800 mb-2">
                   Health Status
@@ -473,6 +497,12 @@ export default function BatchPigsScreen() {
               </button>
             </div>
             <div className="p-5 space-y-4">
+              <div className="rounded-xl border border-white/40 bg-white/25 px-3 py-2">
+                <div className="text-sm font-semibold text-gray-800">Pig ID</div>
+                {editingPig.pig_identifier
+                  ? <div className="pig-identifier-display">{editingPig.pig_identifier}</div>
+                  : <div className="text-sm text-gray-600">Pending sync</div>}
+              </div>
               <div>
                 <label className="block text-sm font-semibold text-gray-800 mb-2">Weight (kg)</label>
                 <input
@@ -516,7 +546,13 @@ export default function BatchPigsScreen() {
             <div className="flex items-center justify-between p-4 sm:p-5 border-b border-gray-200">
               <div>
                 <h2 id="pig-history-title" className="text-lg font-bold text-gray-900">Weight history</h2>
-                <p className="text-sm text-gray-600">Pig ID {historyPig.id} · {historyPig.weight} kg current</p>
+                <p className="text-sm text-gray-600">
+                  Pig ID{' '}
+                  {historyPig.pig_identifier
+                    ? <span className="pig-identifier-display">{historyPig.pig_identifier}</span>
+                    : <span className="text-gray-500">pending sync</span>}
+                  {' · '}{historyPig.weight} kg current
+                </p>
               </div>
               <button
                 type="button"

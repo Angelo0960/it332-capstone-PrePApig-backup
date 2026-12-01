@@ -43,9 +43,8 @@ export const createBatch = async (req, res) => {
             date_acquired, status,
         };
 
-        // Assign the next readable code from this owner's existing batches.
-        // The unique-code conflict retry handles simultaneous creates without
-        // requiring any Supabase schema/function changes.
+        // Keep a legacy code for databases awaiting the Pig ID migration; once
+        // installed, the database counter replaces it with the authoritative code.
         let newBatch;
         let batchError;
         for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -394,7 +393,7 @@ export const getPigsByBatch = async (req, res) => {
                 .single(),
             supabase
                 .from('pigs')
-                .select('id,batch_id,weight,health_status,notes,created_at,updated_at')
+                .select('id,batch_id,pig_identifier,pig_number,weight,health_status,notes,created_at,updated_at')
                 .eq('batch_id', batchId)
                 .eq('owner_id', req.user.id)
                 .order('created_at', { ascending: true }),
@@ -416,6 +415,13 @@ export const getPigsByBatch = async (req, res) => {
                 return res.status(500).json({
                     success: false,
                     message: 'Database migration required: run backend/config/migrations/20261009_owner_columns.sql in Supabase.',
+                });
+            }
+            if ((pigsError.code === '42703' || pigsError.code === 'PGRST204')
+                && /pig_identifier|pig_number/i.test(String(pigsError.message || ''))) {
+                return res.status(503).json({
+                    success: false,
+                    message: 'Database migration required: run backend/config/migrations/20261201_standard_pig_identifiers.sql in Supabase SQL Editor.',
                 });
             }
             throw pigsError;

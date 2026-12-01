@@ -10,6 +10,7 @@ const render = (pig) => renderToStaticMarkup(createElement(PigWeightHistoryTable
 test('renders the selected pig weigh-ins newest-first in an accessible table', () => {
   const markup = render({
     id: 'pig-17',
+    pig_identifier: 'PIG-017-001',
     weight: 32.5,
     weight_history: [
       { id: 'latest', weigh_in_date: '2026-11-20', age_days: 139, recorded_weight: 32.5 },
@@ -18,7 +19,7 @@ test('renders the selected pig weigh-ins newest-first in an accessible table', (
   });
 
   assert.match(markup, /<table\b/);
-  assert.match(markup, /Weight history for pig pig-17/);
+  assert.match(markup, /Weight history for pig PIG-017-001/);
   for (const heading of ['Weigh-in date', 'Age', 'Weight', 'Change']) {
     assert.match(markup, new RegExp(`<th[^>]*>${heading}</th>`));
   }
@@ -28,6 +29,19 @@ test('renders the selected pig weigh-ins newest-first in an accessible table', (
   assert.match(markup, /25\.00 kg/);
   assert.match(markup, /32\.50 kg/);
   assert.match(markup, /\+7\.50 kg/);
+});
+
+test('uses the standardized Pig ID in the accessible history caption without exposing the UUID', () => {
+  const markup = render({
+    id: '4d9f881e-121f-41ef-a9ce-33a189ba04b3',
+    pig_identifier: 'PIG-003-001',
+    weight_history: [
+      { id: 'history-row', weigh_in_date: '2026-11-20', age_days: 139, recorded_weight: 32.5 },
+    ],
+  });
+
+  assert.match(markup, /Weight history for pig PIG-003-001/);
+  assert.doesNotMatch(markup, /4d9f881e-121f-41ef-a9ce-33a189ba04b3/);
 });
 
 test('identifies feed-calculated weight rows without adding a record-type column', () => {

@@ -1175,7 +1175,7 @@ export default function AnalyticsReportsScreen() {
         const current = expensesByBatch.get(expense.batch_id) || 0;
         expensesByBatch.set(expense.batch_id, current + (Number(expense.amount) || 0));
       });
-      const headers = ['Batch Name', 'Individual Pig', 'Breed', 'Sale Date', 'Final Weight (kg)', 'Sale Price per kg', 'Sales Revenue', 'Feed Consumed (bags)', 'Feed Cost', 'Vaccine Name', 'Vaccine Dosage', 'Vaccine Cost', 'Other Recorded Expenses', 'Total Cost', 'Total Profit', 'Profit Margin'];
+      const headers = ['Batch Name', 'Pig ID', 'Breed', 'Sale Date', 'Final Weight (kg)', 'Sale Price per kg', 'Sales Revenue', 'Feed Consumed (bags)', 'Feed Cost', 'Vaccine Name', 'Vaccine Dosage', 'Vaccine Cost', 'Other Recorded Expenses', 'Total Cost', 'Total Profit', 'Profit Margin'];
       const rows = [['PrepAPig Farm Profit Report'], [], headers];
       reportBatches.forEach((batch) => {
         const pigs = pigMap.get(batch.id) || [];
@@ -1197,7 +1197,7 @@ export default function AnalyticsReportsScreen() {
           const totalProfit = totalCost === null ? null : revenue - totalCost;
           rows.push([
             reportBatchName(batch),
-            pig.id ? `Pig-${String(pig.id).slice(0, 8)}` : '',
+            pig.pig_identifier || '',
             batch.breed || '',
             sale && sale.sale_date ? sale.sale_date : (batch.updated_at || batch.created_at || ''),
             Number.isFinite(finalWeight) ? finalWeight : '',
