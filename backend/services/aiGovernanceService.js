@@ -565,7 +565,9 @@ export const createAiGovernanceService = ({
               status: 'failed', providerStatus: status, errorCategory: validationCategory, durationMs: now() - startedAt,
               inputTokens: payload?.usageMetadata?.promptTokenCount,
             }).catch(() => {});
-            safeLog(logger, 'warn', { event: 'gemini_response_invalid', feature, model, requestId, attempt: attempt + 1, providerStatus: status, category: validationCategory, validationResult: false, durationMs: now() - startedAt });
+            let validationIssues = [];
+            try { if (structured && typeof validateResponse.diagnose === 'function') validationIssues = validateResponse.diagnose(structured); } catch { validationIssues = ['diagnostic_failed']; }
+            safeLog(logger, 'warn', { validationIssues, event: 'gemini_response_invalid', feature, model, requestId, attempt: attempt + 1, providerStatus: status, category: validationCategory, validationResult: false, durationMs: now() - startedAt });
             if (attempt + 1 < maxAttempts) {
               const exponentialMs = Math.min(baseRetryDelayMs * (2 ** attempt), MAX_RETRY_DELAY_MS);
               const jitteredMs = Math.min(MAX_RETRY_DELAY_MS, Math.round(exponentialMs * (0.9 + random() * 0.2)));
