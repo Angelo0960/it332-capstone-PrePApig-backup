@@ -1,7 +1,7 @@
 const colors = ['#2563eb', '#e11d48', '#059669', '#9333ea', '#d97706', '#0891b2', '#4f46e5', '#65a30d'];
 const measuredLabel = 'Measured weight';
 const baselineLabel = 'Verified batch-start baseline';
-const estimatedLabel = 'FCR-based estimate';
+const estimatedLabel = 'Feed-based estimate';
 
 const colorForBatch = (index) => (
   colors[index] || `hsl(${Math.round((index * 137.508) % 360)} 68% 42%)`
@@ -35,7 +35,7 @@ export const buildBatchGrowthChartModel = ({
         ? estimatedLabel
         : source === 'baseline' ? baselineLabel : measuredLabel;
       const displaySource = source === 'estimated'
-        ? 'FCR estimate'
+        ? 'Feed-based estimate'
         : source === 'baseline' ? 'Batch-start baseline' : 'Measured';
       series.push({
         batchId,

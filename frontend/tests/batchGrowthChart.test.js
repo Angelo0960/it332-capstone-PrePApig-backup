@@ -29,8 +29,8 @@ test('builds numeric-age series for each batch and distinguishes estimates', () 
   })), [
     { batchId: 'batch-a', name: 'Batch 01 · Measured', source: 'measured', sourceLabel: 'Measured weight' },
     { batchId: 'batch-a', name: 'Batch 01 · Batch-start baseline', source: 'baseline', sourceLabel: 'Verified batch-start baseline' },
-    { batchId: 'batch-a', name: 'Batch 01 · FCR estimate', source: 'estimated', sourceLabel: 'FCR-based estimate' },
-    { batchId: 'batch-b', name: 'Batch 02 · FCR estimate', source: 'estimated', sourceLabel: 'FCR-based estimate' },
+    { batchId: 'batch-a', name: 'Batch 01 · Feed-based estimate', source: 'estimated', sourceLabel: 'Feed-based estimate' },
+    { batchId: 'batch-b', name: 'Batch 02 · Feed-based estimate', source: 'estimated', sourceLabel: 'Feed-based estimate' },
   ]);
   assert.ok(model.series.every((item) => !item.strokeDasharray));
   assert.notEqual(model.series[0].color, model.series[3].color);
@@ -44,8 +44,8 @@ test('builds numeric-age series for each batch and distinguishes estimates', () 
     samples: { batch_0_measured: 2, batch_0_estimated: 2, batch_1_estimated: 3 },
     sources: {
       batch_0_measured: { batchName: 'Batch 01', weightSource: 'measured', weightSourceLabel: 'Measured weight', averageWeightKg: 15, recordedPigCount: 2 },
-      batch_0_estimated: { batchName: 'Batch 01', weightSource: 'estimated', weightSourceLabel: 'FCR-based estimate', averageWeightKg: 16, recordedPigCount: 2 },
-      batch_1_estimated: { batchName: 'Batch 02', weightSource: 'estimated', weightSourceLabel: 'FCR-based estimate', averageWeightKg: 20, recordedPigCount: 3 },
+      batch_0_estimated: { batchName: 'Batch 01', weightSource: 'estimated', weightSourceLabel: 'Feed-based estimate', averageWeightKg: 16, recordedPigCount: 2 },
+      batch_1_estimated: { batchName: 'Batch 02', weightSource: 'estimated', weightSourceLabel: 'Feed-based estimate', averageWeightKg: 20, recordedPigCount: 3 },
     },
   });
 });
@@ -59,7 +59,7 @@ test('limits growth trend to the selected batch without changing age sort', () =
     batch_1_estimated: 20,
     samples: { batch_1_estimated: 3 },
     sources: {
-      batch_1_estimated: { batchName: 'Batch 02', weightSource: 'estimated', weightSourceLabel: 'FCR-based estimate', averageWeightKg: 20, recordedPigCount: 3 },
+      batch_1_estimated: { batchName: 'Batch 02', weightSource: 'estimated', weightSourceLabel: 'Feed-based estimate', averageWeightKg: 20, recordedPigCount: 3 },
     },
   }]);
 });
@@ -73,7 +73,8 @@ test('renders requested chart title, subtitle, axes, and measured/estimate legen
   assert.match(html, /Age \(days\)/);
   assert.match(html, /Average Weight \(kg\/pig\)/);
   assert.match(html, /Batch 01 · Measured/);
-  assert.match(html, /Batch 01 · FCR estimate/);
+  assert.match(html, /Batch 01 · Feed-based estimate/);
+  assert.doesNotMatch(html, /Batch 01 · FCR estimate/);
   assert.match(html, /Batch 01 · Batch-start baseline/);
   assert.match(html, /All series use solid lines/i);
   assert.match(html, /border-bottom:2px solid/);
@@ -95,7 +96,7 @@ test('tooltip identifies batch, age, average weight, and source', () => {
   assert.match(html, /Batch 01/);
   assert.match(html, /12 days/);
   assert.match(html, /16\.00 kg\/pig/);
-  assert.match(html, /FCR-based estimate/);
+  assert.match(html, /Feed-based estimate/);
 });
 
 test('exports growth points with age, average, batch, and source columns', () => {
@@ -105,8 +106,8 @@ test('exports growth points with age, average, batch, and source columns', () =>
     ['Batch 01', 0, 9, 'Verified batch-start baseline', 2],
     ['Batch 01', 2, 10, 'Measured weight', 2],
     ['Batch 01', 12, 15, 'Measured weight', 2],
-    ['Batch 01', 12, 16, 'FCR-based estimate', 2],
-    ['Batch 02', 12, 20, 'FCR-based estimate', 3],
+    ['Batch 01', 12, 16, 'Feed-based estimate', 2],
+    ['Batch 02', 12, 20, 'Feed-based estimate', 3],
   ]);
 });
 
