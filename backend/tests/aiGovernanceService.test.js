@@ -20,12 +20,16 @@ const makeStorage = () => {
     async releaseAnalysis(key, token) {
       if (locks.get(key)?.token === token) locks.delete(key);
     },
-    async reserveGeminiRequest(model, feature, budget, requestId, now) {
-      const minuteCount = usage.filter((entry) => entry.model === model && now - entry.at < 60_000).length;
-      const dayCount = usage.filter((entry) => entry.model === model && now - entry.at < 86_400_000).length;
+    async reserveGeminiRequest(model, feature, budget, requestId, now, inputTokens = 0) {
+      const minuteRows = usage.filter((entry) => entry.model === model && now - entry.at < 60_000);
+      const minuteCount = minuteRows.length;
+      const dayKey = (time) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date(time));
+      const dayCount = usage.filter((entry) => entry.model === model && dayKey(entry.at) === dayKey(now)).length;
+      const minuteTokens = minuteRows.reduce((sum, entry) => sum + (entry.inputTokens || 0), 0);
       if (dayCount >= budget.daily) return { allowed: false, category: 'quota_daily', retryAfterSeconds: 3600 };
       if (minuteCount >= budget.rpm) return { allowed: false, category: 'quota_rpm', retryAfterSeconds: 60 };
-      const event = { id: usage.length + 1, model, feature, at: now, status: 'started' };
+      if (budget.tpm && minuteTokens + inputTokens > budget.tpm) return { allowed: false, category: 'quota_tpm', retryAfterSeconds: 60 };
+      const event = { id: usage.length + 1, model, feature, at: now, inputTokens, status: 'started' };
       usage.push(event);
       return { allowed: true, usageId: event.id, minuteCount: minuteCount + 1, dailyCount: dayCount + 1 };
     },
@@ -40,7 +44,30 @@ test('uses explicit app budgets for supported models and keeps unknown-model beh
   assert.deepEqual(getGeminiModelBudget('gemini-3.8-flash'), { rpm: 5, daily: 20 });
   assert.deepEqual(getGeminiModelBudget('gemini-3.6-flash'), { rpm: 4, daily: 16 });
   assert.deepEqual(getGeminiModelBudget('gemini-3.5-flash-lite'), { rpm: 12, daily: 400 });
+  assert.deepEqual(getGeminiModelBudget('gemma-4-31b-it'), { rpm: 30, daily: 14_400, tpm: 16_000, maxInputTokens: 16_000, maxOutputTokens: 32_768 });
   assert.deepEqual(getGeminiModelBudget('unlisted-model'), { rpm: 4, daily: 16 });
+});
+
+test('allows Gemma 4 31B request and token budgets to be overridden independently', () => {
+  assert.deepEqual(getGeminiModelBudget('gemma-4-31b-it', {
+    GEMINI_GEMMA_4_31B_RPM_LIMIT: '12',
+    GEMINI_GEMMA_4_31B_RPD_LIMIT: '900',
+    GEMINI_GEMMA_4_31B_TPM_LIMIT: '8000',
+    GEMINI_GEMMA_4_31B_MAX_INPUT_TOKENS: '6000',
+    GEMINI_GEMMA_4_31B_MAX_OUTPUT_TOKENS: '4096',
+  }), { rpm: 12, daily: 900, tpm: 8000, maxInputTokens: 6000, maxOutputTokens: 4096 });
+  assert.deepEqual(getGeminiModelBudget('gemma-4-31b-it', {
+    GEMINI_GEMMA_4_31B_RPM_LIMIT: '0',
+    GEMINI_GEMMA_4_31B_RPD_LIMIT: 'invalid',
+    GEMINI_GEMMA_4_31B_TPM_LIMIT: '-1',
+    GEMINI_GEMMA_4_31B_MAX_INPUT_TOKENS: 'NaN',
+    GEMINI_GEMMA_4_31B_MAX_OUTPUT_TOKENS: '0',
+  }), { rpm: 30, daily: 14_400, tpm: 16_000, maxInputTokens: 16_000, maxOutputTokens: 32_768 });
+  assert.deepEqual(getGeminiModelBudget('gemma-4-31b-it', {
+    GEMINI_GEMMA_4_31B_TPM_LIMIT: '8000',
+    GEMINI_GEMMA_4_31B_MAX_INPUT_TOKENS: '12000',
+    GEMINI_GEMMA_4_31B_MAX_OUTPUT_TOKENS: '64000',
+  }), { rpm: 30, daily: 14_400, tpm: 8000, maxInputTokens: 8000, maxOutputTokens: 32_768 });
 });
 
 test('allows the active project budget to override the observed default for Gemini 3.8 Flash', () => {
@@ -54,9 +81,230 @@ test('allows the active project budget to override the observed default for Gemi
   }), { rpm: 5, daily: 20 });
 });
 
+test('uses Gemini countTokens plus a safety margin before reserving Gemma input TPM', async () => {
+  const storage = makeStorage();
+  const service = createAiGovernanceService({
+    storage,
+    environment: {
+      GEMINI_GEMMA_4_31B_TPM_LIMIT: '512',
+      GEMINI_GEMMA_4_31B_MAX_INPUT_TOKENS: '512',
+    },
+    sleep: async () => {},
+  });
+  const calls = [];
+  await service.requestGemini({
+    model: 'gemma-4-31b-it',
+    feature: 'token-count-test',
+    apiKey: 'synthetic-key',
+    body: { contents: [{ role: 'user', parts: [{ text: 'a'.repeat(1000) }] }] },
+    fetchImpl: async (url, options) => {
+      const requestBody = JSON.parse(options.body);
+      calls.push({ url: String(url), body: requestBody });
+      if (String(url).endsWith(':countTokens')) {
+        return new Response(JSON.stringify({ totalTokens: 256 }), { status: 200 });
+      }
+      assert.equal(storage.usage[0].inputTokens, 512);
+      return new Response(JSON.stringify({
+        usageMetadata: { promptTokenCount: 300 },
+        candidates: [{ content: { parts: [{ text: 'ok' }] } }],
+      }), { status: 200 });
+    },
+  });
+  assert.deepEqual(calls.map(({ url }) => url), [
+    'https://generativelanguage.googleapis.com/v1beta/models/gemma-4-31b-it:countTokens',
+    'https://generativelanguage.googleapis.com/v1beta/models/gemma-4-31b-it:generateContent',
+  ]);
+  assert.equal(calls[0].body.generateContentRequest.model, 'models/gemma-4-31b-it');
+  assert.equal(storage.usage[0].inputTokens, 300);
+});
+
+test('keeps concurrent Gemma TPM reservations conservative until each generation finishes', async () => {
+  const storage = makeStorage();
+  const service = createAiGovernanceService({
+    storage,
+    environment: {
+      GEMINI_GEMMA_4_31B_TPM_LIMIT: '16000',
+      GEMINI_GEMMA_4_31B_MAX_INPUT_TOKENS: '16000',
+    },
+    sleep: async () => {},
+  });
+  let releaseGeneration;
+  const generationGate = new Promise((resolve) => { releaseGeneration = resolve; });
+  let countCalls = 0;
+  let generationCalls = 0;
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith(':countTokens')) {
+      countCalls += 1;
+      return new Response(JSON.stringify({ totalTokens: 8000 }), { status: 200 });
+    }
+    generationCalls += 1;
+    await generationGate;
+    return new Response(JSON.stringify({ usageMetadata: { promptTokenCount: 7900 }, candidates: [] }), { status: 200 });
+  };
+  const first = service.requestGemini({ model: 'gemma-4-31b-it', feature: 'concurrency', apiKey: 'synthetic-key', body: {}, fetchImpl });
+  while (generationCalls === 0) await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(service.requestGemini({
+    model: 'gemma-4-31b-it', feature: 'concurrency', apiKey: 'synthetic-key', body: {}, fetchImpl,
+  }), (error) => error.category === 'app_quota_tpm');
+  assert.equal(countCalls, 2);
+  assert.equal(generationCalls, 1);
+  assert.equal(storage.usage.length, 1);
+  assert.equal(storage.usage[0].inputTokens, 8256);
+  releaseGeneration();
+  await first;
+});
+
+test('fails closed when Gemini cannot provide a token count and sends no generation request', async () => {
+  const storage = makeStorage();
+  const service = createAiGovernanceService({ storage, sleep: async () => {} });
+  let generationCalls = 0;
+  await assert.rejects(service.requestGemini({
+    model: 'gemma-4-31b-it', feature: 'token-count-failure', apiKey: 'synthetic-key', body: {},
+    fetchImpl: async (url) => {
+      if (String(url).endsWith(':countTokens')) return new Response('{}', { status: 503 });
+      generationCalls += 1;
+      return new Response('{}', { status: 200 });
+    },
+  }), (error) => error.category === 'budget_unavailable');
+  assert.equal(generationCalls, 0);
+  assert.equal(storage.usage.length, 0);
+});
+
+test('reuses the tokenizer result across a bounded Gemini retry', async () => {
+  const storage = makeStorage();
+  const service = createAiGovernanceService({
+    storage,
+    environment: {
+      GEMINI_GEMMA_4_31B_TPM_LIMIT: '1000',
+      GEMINI_GEMMA_4_31B_MAX_INPUT_TOKENS: '1000',
+    },
+    sleep: async () => {},
+  });
+  let countCalls = 0;
+  let generationCalls = 0;
+  const result = await service.requestGemini({
+    model: 'gemma-4-31b-it', feature: 'token-count-retry', apiKey: 'synthetic-key', body: {}, maxRetries: 1,
+    fetchImpl: async (url) => {
+      if (String(url).endsWith(':countTokens')) {
+        countCalls += 1;
+        return new Response(JSON.stringify({ totalTokens: 100 }), { status: 200 });
+      }
+      generationCalls += 1;
+      if (generationCalls === 1) return new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), { status: 503 });
+      return new Response(JSON.stringify({ candidates: [] }), { status: 200 });
+    },
+  });
+  assert.deepEqual(result.payload, { candidates: [] });
+  assert.equal(countCalls, 1);
+  assert.equal(generationCalls, 2);
+  assert.equal(storage.usage.length, 2);
+});
+
+test('rejects a tokenizer count above the configured input ceiling before generation or reservation', async () => {
+  const storage = makeStorage();
+  const service = createAiGovernanceService({
+    storage,
+    environment: {
+      GEMINI_GEMMA_4_31B_TPM_LIMIT: '1000',
+      GEMINI_GEMMA_4_31B_MAX_INPUT_TOKENS: '512',
+    },
+    sleep: async () => {},
+  });
+  let generationCalls = 0;
+  await assert.rejects(service.requestGemini({
+    model: 'gemma-4-31b-it', feature: 'input-limit', apiKey: 'synthetic-key', body: {},
+    fetchImpl: async (url) => {
+      if (String(url).endsWith(':countTokens')) return new Response(JSON.stringify({ totalTokens: 257 }), { status: 200 });
+      generationCalls += 1;
+      return new Response('{}', { status: 200 });
+    },
+  }), (error) => error.category === 'app_quota_tpm');
+  assert.equal(generationCalls, 0);
+  assert.equal(storage.usage.length, 0);
+});
+
+test('records actual Gemini prompt tokens and blocks the next request at the model TPM budget', async () => {
+  const storage = makeStorage();
+  const environment = {
+    GEMINI_GEMMA_4_31B_TPM_LIMIT: '512',
+    GEMINI_GEMMA_4_31B_MAX_INPUT_TOKENS: '512',
+    GEMINI_GEMMA_4_31B_MAX_OUTPUT_TOKENS: '100',
+  };
+  const service = createAiGovernanceService({ storage, environment, sleep: async () => {} });
+  let generationFetches = 0;
+  let countFetches = 0;
+  let generationConfig;
+  await service.requestGemini({
+    model: 'gemma-4-31b-it', feature: 'profit_analysis', apiKey: 'test-key', body: {},
+    fetchImpl: async (url, options) => {
+      if (String(url).endsWith(':countTokens')) {
+        countFetches += 1;
+        return new Response(JSON.stringify({ totalTokens: 256 }), { status: 200 });
+      }
+      generationFetches += 1;
+      generationConfig = JSON.parse(options.body).generationConfig;
+      assert.equal(storage.usage[0].inputTokens, 512);
+      return new Response(JSON.stringify({ usageMetadata: { promptTokenCount: 512, candidatesTokenCount: 2 }, candidates: [{ content: { parts: [{ text: '{}' }] } }] }), { status: 200 });
+    },
+  });
+  assert.equal(storage.usage[0].inputTokens, 512);
+  assert.equal(generationConfig.maxOutputTokens, 100);
+
+  await assert.rejects(service.requestGemini({
+    model: 'gemma-4-31b-it', feature: 'profit_analysis', apiKey: 'test-key', body: {},
+    fetchImpl: async (url) => {
+      if (String(url).endsWith(':countTokens')) return new Response(JSON.stringify({ totalTokens: 256 }), { status: 200 });
+      generationFetches += 1;
+      throw new Error('must not generate after TPM cap');
+    },
+  }), (error) => error.category === 'app_quota_tpm');
+  assert.equal(generationFetches, 1);
+  assert.equal(countFetches, 1);
+});
+
+test('resets Gemma daily reservations at midnight Pacific instead of after a rolling 24 hours', async () => {
+  const storage = makeStorage();
+  const previousProjectDay = Date.parse('2026-12-02T07:59:59Z');
+  const now = Date.parse('2026-12-02T08:00:01Z');
+  storage.usage.push({ id: 1, model: 'gemma-4-31b-it', feature: 'feed', at: previousProjectDay, inputTokens: 0, status: 'success' });
+  const service = createAiGovernanceService({
+    storage,
+    now: () => now,
+    environment: { GEMINI_GEMMA_4_31B_RPD_LIMIT: '1' },
+    sleep: async () => {},
+  });
+  let fetches = 0;
+  await service.requestGemini({
+    model: 'gemma-4-31b-it', feature: 'feed', apiKey: 'test-key', body: {},
+    fetchImpl: async (url) => {
+      if (String(url).endsWith(':countTokens')) return new Response(JSON.stringify({ totalTokens: 0 }), { status: 200 });
+      fetches += 1;
+      return new Response(JSON.stringify({ candidates: [] }), { status: 200 });
+    },
+  });
+  assert.equal(fetches, 1);
+  assert.equal(storage.usage.length, 2);
+});
+
+test('caps Gemini retry attempts even when a caller requests an excessive retry count', async () => {
+  const storage = makeStorage();
+  const service = createAiGovernanceService({ storage, sleep: async () => {} });
+  let fetches = 0;
+  await assert.rejects(service.requestGemini({
+    model: 'gemini-3.8-flash', feature: 'feed', apiKey: 'test-key', body: {}, maxRetries: 99,
+    fetchImpl: async () => {
+      fetches += 1;
+      return new Response(JSON.stringify({ error: { status: 'UNAVAILABLE', message: 'temporary overload' } }), { status: 503 });
+    },
+  }));
+  assert.equal(fetches, 2);
+  assert.equal(storage.usage.length, 2);
+});
+
 test('maps both app safety caps and provider quotas to rate-limit HTTP status', () => {
   assert.equal(getAiErrorHttpStatus('app_quota_daily'), 429);
   assert.equal(getAiErrorHttpStatus('app_quota_rpm'), 429);
+  assert.equal(getAiErrorHttpStatus('app_quota_tpm'), 429);
   assert.equal(getAiErrorHttpStatus('quota_daily'), 429);
   assert.equal(getAiErrorHttpStatus('quota_rpm'), 429);
   assert.equal(getAiErrorHttpStatus('budget_unavailable'), 503);
@@ -67,6 +315,7 @@ test('maps both app safety caps and provider quotas to rate-limit HTTP status', 
 test('classifies daily quota, temporary rate limit, permission, authentication, and network failures', () => {
   assert.equal(classifyGeminiFailure({ status: 429, payload: { error: { status: 'RESOURCE_EXHAUSTED', message: 'Requests per day quota exceeded' } } }).category, 'quota_daily');
   assert.equal(classifyGeminiFailure({ status: 429, payload: { error: { status: 'RESOURCE_EXHAUSTED', message: 'Requests per minute quota exceeded' } } }).category, 'quota_rpm');
+  assert.equal(classifyGeminiFailure({ status: 429, payload: { error: { status: 'RESOURCE_EXHAUSTED', message: 'Tokens per minute quota exceeded' } } }).category, 'quota_tpm');
   assert.equal(classifyGeminiFailure({ status: 403, payload: { error: { status: 'PERMISSION_DENIED', message: 'Forbidden' } } }).category, 'permission');
   assert.equal(classifyGeminiFailure({ status: 401, payload: { error: { status: 'UNAUTHENTICATED', message: 'Invalid API key' } } }).category, 'authentication');
   assert.equal(classifyGeminiFailure({ error: new TypeError('network down') }).category, 'network');
@@ -119,7 +368,9 @@ test('downgrades unsupported Gemini structured output once and preserves JSON va
     maxRetries: 0,
     validateResponse: (value) => value?.analysis === 'complete',
     fetchImpl: async (url, options) => {
+      if (String(url).endsWith(':countTokens')) return new Response(JSON.stringify({ totalTokens: 100 }), { status: 200 });
       requests.push({ url: String(url), body: JSON.parse(options.body) });
+      assert.equal(storage.usage.at(-1).inputTokens, requests.length === 1 ? 373 : 356);
       if (requests.length === 1) return new Response(JSON.stringify({ error: { status: 'INVALID_ARGUMENT', message: 'responseJsonSchema is not supported for this model' } }), { status: 400 });
       return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"analysis":"complete"}' }] } }] }), { status: 200 });
     },
@@ -127,7 +378,7 @@ test('downgrades unsupported Gemini structured output once and preserves JSON va
   assert.equal(result.payload.candidates[0].content.parts[0].text, '{"analysis":"complete"}');
   assert.equal(requests.length, 2);
   assert.equal(requests[0].url, 'https://generativelanguage.googleapis.com/v1beta/models/gemma-4-31b-it:generateContent');
-  assert.deepEqual(requests[1].body.generationConfig, { temperature: 0.2 });
+  assert.deepEqual(requests[1].body.generationConfig, { temperature: 0.2, maxOutputTokens: 32_768 });
   assert.deepEqual(storage.usage.map((entry) => entry.status), ['failed', 'success']);
 });
 

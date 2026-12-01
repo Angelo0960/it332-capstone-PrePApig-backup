@@ -163,7 +163,7 @@ marketPriceRouter.post('/pigs/ai-analysis', authMiddleware, rateLimit({ limit: 5
       model: error.model || getAiProviderCacheModel(),
       providerStatus: error.providerStatus || null,
     }));
-    const isQuotaError = ['quota_rpm', 'quota_daily', 'quota_unknown', 'app_quota_rpm', 'app_quota_daily'].includes(error.category);
+    const isQuotaError = ['quota_rpm', 'quota_daily', 'quota_unknown', 'app_quota_rpm', 'app_quota_daily', 'app_quota_tpm'].includes(error.category);
     const isMissingKey = error.category === 'not_configured' || rawMessage.includes('API key is not configured') || rawMessage.includes('No AI provider is configured');
     const category = error.category || (isMissingKey ? 'not_configured' : isQuotaError ? 'quota_unknown' : 'provider_error');
     const status = getAiErrorHttpStatus(category, 502);

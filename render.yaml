@@ -22,7 +22,7 @@ services:
       - key: AI_PROVIDER
         value: openrouter
       - key: AI_FALLBACK_PROVIDER
-        value: ""
+        value: gemini
       - key: OPENROUTER_BASE_URL
         value: https://openrouter.ai/api/v1
       - key: OPENROUTER_API_KEY
@@ -34,6 +34,22 @@ services:
       - key: AI_TOTAL_TIMEOUT_MS
         value: "90000"
       - key: AI_MAX_RETRIES
+        value: "1"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemma-4-31b-it
+      - key: GEMINI_GEMMA_4_31B_RPM_LIMIT
+        value: "30"
+      - key: GEMINI_GEMMA_4_31B_TPM_LIMIT
+        value: "16000"
+      - key: GEMINI_GEMMA_4_31B_RPD_LIMIT
+        value: "14400"
+      - key: GEMINI_GEMMA_4_31B_MAX_INPUT_TOKENS
+        value: "16000"
+      - key: GEMINI_GEMMA_4_31B_MAX_OUTPUT_TOKENS
+        value: "32768"
+      - key: GEMINI_MAX_RETRIES
         value: "1"
       - key: SERPER_API_KEY
         sync: false

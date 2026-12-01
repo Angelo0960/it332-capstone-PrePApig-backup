@@ -453,6 +453,10 @@ export const createAiProviderService = ({
     const retries = String(retryValue ?? '').trim() && Number.isSafeInteger(Number(retryValue))
       ? Math.min(3, Math.max(0, Number(retryValue)))
       : DEFAULT_MAX_RETRIES;
+    const geminiRetryValue = environment.GEMINI_MAX_RETRIES;
+    const geminiRetries = String(geminiRetryValue ?? '').trim() && Number.isSafeInteger(Number(geminiRetryValue))
+      ? Math.min(1, Math.max(0, Number(geminiRetryValue)))
+      : Math.min(1, retries);
     const retryBaseDelayMs = readPositiveInteger(environment.AI_RETRY_BASE_DELAY_MS, DEFAULT_RETRY_BASE_DELAY_MS, MAX_RETRY_DELAY_MS);
     const geminiModel = getGeminiModel(model || environment.GEMINI_MODEL);
     const geminiKey = String(apiKey || getGeminiApiKey(environment)).trim();
@@ -465,7 +469,7 @@ export const createAiProviderService = ({
 
     try {
       if (config.provider === 'gemini') {
-        const result = await callGemini({ model: geminiModel, baseUrl: config.geminiBaseUrl, feature, apiKey: geminiKey, body, validateResponse, fetchImpl, signal: requestSignal, timeoutMs: attemptTimeoutMs, maxRetries: retries, retryBaseDelayMs, storage });
+        const result = await callGemini({ model: geminiModel, baseUrl: config.geminiBaseUrl, feature, apiKey: geminiKey, body, validateResponse, fetchImpl, signal: requestSignal, timeoutMs: attemptTimeoutMs, maxRetries: geminiRetries, retryBaseDelayMs, storage });
         return { ...validateProviderPayload(result, validateResponse), fallbackReason: null };
       }
       if (config.provider !== 'openrouter') throw new AiProviderError('not_configured', { provider: config.provider });
@@ -517,7 +521,7 @@ export const createAiProviderService = ({
           fetchImpl,
           signal: requestSignal,
           timeoutMs: attemptTimeoutMs,
-          maxRetries: retries,
+          maxRetries: geminiRetries,
           retryBaseDelayMs,
           storage,
         });
@@ -540,7 +544,7 @@ export const createAiProviderService = ({
           validationResult: ['empty_response', 'invalid_json', 'truncated_response', 'schema_validation'].includes(fallbackFailure.category) ? false : null,
         });
         if (requestSignal.aborted && signal?.aborted) throw new AiProviderError('cancelled', { provider: 'gemini', model: config.geminiModel });
-        if (['app_quota_rpm', 'app_quota_daily', 'budget_unavailable', 'request_in_progress', 'cancelled'].includes(fallbackFailure.category)) throw error;
+        if (['app_quota_rpm', 'app_quota_daily', 'app_quota_tpm', 'budget_unavailable', 'request_in_progress', 'cancelled'].includes(fallbackFailure.category)) throw error;
         throw new AiProviderError('fallback_unavailable', { provider: 'gemini', model: config.geminiModel, requestId: primaryFailure.requestId });
       }
     } finally {

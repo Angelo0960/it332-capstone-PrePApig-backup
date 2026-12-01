@@ -3,19 +3,25 @@ import { createHash, randomUUID } from 'node:crypto';
 export const AI_ANALYSIS_TTL_MS = 24 * 60 * 60 * 1000;
 export const AI_ANALYSIS_LOCK_LEASE_MS = 120_000;
 const DEFAULT_LOCK_WAIT_MS = 45_000;
-const DEFAULT_RETRIES = 2;
+const DEFAULT_RETRIES = 1;
+const MAX_GEMINI_RETRIES = 1;
 const MAX_RETRY_DELAY_MS = 30_000;
+// Extra headroom for count/usage metadata differences; this is an app-side heuristic, not a Google quota guarantee.
+const GEMINI_TOKEN_COUNT_SAFETY_MARGIN = 256;
 
 const MODEL_BUDGETS = Object.freeze({
   'gemini-3.8-flash': Object.freeze({ rpm: 5, daily: 20 }),
   'gemini-3.6-flash': Object.freeze({ rpm: 4, daily: 16 }),
   'gemini-3.5-flash-lite': Object.freeze({ rpm: 12, daily: 400 }),
+  'gemma-4-31b-it': Object.freeze({ rpm: 30, daily: 14_400, tpm: 16_000, maxInputTokens: 16_000, maxOutputTokens: 32_768 }),
 });
 const SAFE_MESSAGES = Object.freeze({
   quota_rpm: 'AI provider reports that the request rate limit was reached. Wait before trying again.',
   quota_daily: 'AI provider reports that the daily request limit was reached for the configured project.',
+  quota_tpm: 'AI provider reports that the input-token rate limit was reached. Wait before trying again.',
   app_quota_rpm: 'PrepAPig reached its own Gemini per-minute safety limit. Wait briefly before trying again.',
-  app_quota_daily: 'PrepAPig reached its own Gemini daily safety limit for the rolling 24-hour window.',
+  app_quota_daily: 'PrepAPig reached its own Gemini daily safety limit for the current Google project day.',
+  app_quota_tpm: 'PrepAPig reached its own Gemini per-minute input-token safety limit.',
   quota_unknown: 'AI provider quota is exhausted or unavailable. No automatic retry was made.',
   authentication: 'Gemini authentication failed. Check the backend API key configuration.',
   permission: 'The configured Gemini project or model does not have permission for this request.',
@@ -33,9 +39,11 @@ const SAFE_MESSAGES = Object.freeze({
 const AI_ERROR_HTTP_STATUS = Object.freeze({
   quota_rpm: 429,
   quota_daily: 429,
+  quota_tpm: 429,
   quota_unknown: 429,
   app_quota_rpm: 429,
   app_quota_daily: 429,
+  app_quota_tpm: 429,
   authentication: 401,
   permission: 403,
   invalid_request: 502,
@@ -75,7 +83,9 @@ export class AiGovernanceError extends Error {
 
 export const getGeminiModelBudget = (model, environment = process.env) => {
   const normalized = String(model || '').trim().toLowerCase();
-  const configuredModel = Object.keys(MODEL_BUDGETS).find((name) => normalized.startsWith(name));
+  const configuredModel = normalized.startsWith('gemma-4-31b')
+    ? 'gemma-4-31b-it'
+    : Object.keys(MODEL_BUDGETS).find((name) => normalized.startsWith(name));
   const modelBudget = MODEL_BUDGETS[configuredModel] || MODEL_BUDGETS['gemini-3.6-flash'];
   // Unknown models use the smallest configured budget; never guess a higher quota.
   if (!configuredModel) return { ...modelBudget };
@@ -84,6 +94,7 @@ export const getGeminiModelBudget = (model, environment = process.env) => {
     'gemini-3.8-flash': 'GEMINI_38_FLASH',
     'gemini-3.6-flash': 'GEMINI_36_FLASH',
     'gemini-3.5-flash-lite': 'GEMINI_35_FLASH_LITE',
+    'gemma-4-31b-it': 'GEMINI_GEMMA_4_31B',
   }[configuredModel];
   const readLimit = (suffix, fallback) => {
     const raw = String(environment?.[`${envPrefix}_${suffix}_LIMIT`] || '').trim();
@@ -91,16 +102,44 @@ export const getGeminiModelBudget = (model, environment = process.env) => {
     const value = Number(raw);
     return Number.isSafeInteger(value) && value > 0 ? value : fallback;
   };
-  return {
-    rpm: readLimit('RPM', modelBudget.rpm),
-    daily: readLimit('DAILY', modelBudget.daily),
+  const readValue = (suffix, fallback) => {
+    const raw = String(environment?.[`${envPrefix}_${suffix}`] || '').trim();
+    if (!raw) return fallback;
+    const value = Number(raw);
+    return Number.isSafeInteger(value) && value > 0 ? value : fallback;
   };
+  const budget = {
+    rpm: readLimit('RPM', modelBudget.rpm),
+    daily: readLimit(configuredModel === 'gemma-4-31b-it' ? 'RPD' : 'DAILY', modelBudget.daily),
+  };
+  if (modelBudget.tpm) {
+    budget.tpm = readLimit('TPM', modelBudget.tpm);
+    budget.maxInputTokens = Math.min(readValue('MAX_INPUT_TOKENS', modelBudget.maxInputTokens), budget.tpm);
+    budget.maxOutputTokens = Math.min(readValue('MAX_OUTPUT_TOKENS', modelBudget.maxOutputTokens), modelBudget.maxOutputTokens);
+  }
+  return budget;
+};
+
+const prepareGeminiRequestBody = (body, model, budget) => {
+  if (!String(model || '').toLowerCase().startsWith('gemma-4-31b')) return body;
+  const generation = body?.generationConfig || body?.generation_config || {};
+  const existingMax = Number(generation.maxOutputTokens ?? generation.max_output_tokens);
+  const maxOutputTokens = Number.isSafeInteger(existingMax) && existingMax > 0
+    ? Math.min(existingMax, budget.maxOutputTokens)
+    : budget.maxOutputTokens;
+  const generationConfig = { ...generation, maxOutputTokens };
+  delete generationConfig.max_output_tokens;
+  const requestBody = { ...body, generationConfig };
+  delete requestBody.generation_config;
+  return requestBody;
 };
 
 const errorText = (payload) => {
   const error = payload?.error || {};
   const details = Array.isArray(error.details) ? error.details : [];
-  return [error.status, error.message, error.code, ...details.flatMap((item) => [item?.quotaId, item?.reason, item?.message, item?.retryDelay])]
+  return [error.status, error.message, error.code, ...details.flatMap((item) => [
+    item?.quotaId, item?.quotaMetric, ...Object.values(item?.quotaDimensions || {}), item?.reason, item?.message, item?.retryDelay,
+  ])]
     .filter(Boolean).join(' ').toLowerCase();
 };
 
@@ -132,13 +171,63 @@ const makeGeminiEndpoint = (baseUrl, model) => {
   return `${url.origin}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 };
 
+const getStructuredOutputSchema = (requestBody) => {
+  const generation = requestBody?.generationConfig || requestBody?.generation_config || {};
+  return generation.responseJsonSchema
+    || generation.response_json_schema
+    || generation.responseSchema
+    || generation.response_schema
+    || generation.responseFormat?.text?.schema
+    || generation.response_format?.text?.schema
+    || null;
+};
+
+const countGeminiInputTokens = async ({ endpoint, model, apiKey, requestBody, fetchImpl, timeoutMs, signal }) => {
+  const countEndpoint = endpoint.replace(/:generateContent$/i, ':countTokens');
+  const countRequest = {
+    generateContentRequest: { ...requestBody, model: `models/${model}` },
+  };
+  const schema = getStructuredOutputSchema(requestBody);
+  // Count response-schema bytes separately because countTokens may omit schema tokens.
+  const schemaOverhead = schema ? Buffer.byteLength(JSON.stringify(schema), 'utf8') : 0;
+  const controller = new AbortController();
+  const abortFromCaller = () => controller.abort(signal.reason);
+  if (signal?.aborted) controller.abort(signal.reason);
+  else signal?.addEventListener('abort', abortFromCaller, { once: true });
+  const timeout = setTimeout(() => controller.abort(new DOMException('Gemini token count timed out', 'TimeoutError')), timeoutMs);
+  try {
+    const response = await fetchImpl(countEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify(countRequest),
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new AiGovernanceError('budget_unavailable');
+    const payload = await response.json().catch(() => null);
+    const totalTokens = Number(payload?.totalTokens);
+    if (!Number.isSafeInteger(totalTokens) || totalTokens < 0) throw new AiGovernanceError('budget_unavailable');
+    const reservedTokens = totalTokens + schemaOverhead + GEMINI_TOKEN_COUNT_SAFETY_MARGIN;
+    if (!Number.isSafeInteger(reservedTokens)) throw new AiGovernanceError('budget_unavailable');
+    return Math.max(1, reservedTokens);
+  } catch (error) {
+    if (error instanceof AiGovernanceError) throw error;
+    if (signal?.aborted) throw new AiGovernanceError('cancelled');
+    if (controller.signal.aborted) throw new AiGovernanceError('timeout');
+    throw new AiGovernanceError('budget_unavailable');
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', abortFromCaller);
+  }
+};
+
 export const classifyGeminiFailure = ({ status = null, payload = null, error = null, retryAfter = null } = {}) => {
   const text = errorText(payload) || String(error?.message || '').toLowerCase();
   let category = 'provider_error';
   if (error?.name === 'TimeoutError') category = 'timeout';
   else if (error?.name === 'AbortError') category = 'cancelled';
   else if (status === 429 || /resource_exhausted/.test(text)) {
-    if (/per.?day|daily|requests?.{0,12}per.?day|\brpd\b/.test(text)) category = 'quota_daily';
+    if (/tokens?.{0,20}per.?minute|per.?minute.{0,20}tokens?|input.?token|\btpm\b/.test(text)) category = 'quota_tpm';
+    else if (/per.?day|daily|requests?.{0,12}per.?day|\brpd\b/.test(text)) category = 'quota_daily';
     else if (/per.?minute|requests?.{0,12}per.?minute|\brpm\b/.test(text)) category = 'quota_rpm';
     else category = 'quota_unknown';
   } else if (status === 401 || /unauthenticated|api.?key.{0,16}(invalid|not valid)|invalid.{0,16}api.?key/.test(text)) {
@@ -216,12 +305,14 @@ export const createSupabaseAiStorage = (supabase) => ({
     });
     if (error) throw new AiGovernanceError('budget_unavailable');
   },
-  async reserveGeminiRequest(model, feature, budget, requestId) {
+  async reserveGeminiRequest(model, feature, budget, requestId, _now, inputTokens = 0) {
     const { data, error } = await supabase.rpc('reserve_gemini_api_request', {
       p_model: model,
       p_feature: feature,
       p_rpm_limit: budget.rpm,
       p_daily_limit: budget.daily,
+      p_tpm_limit: budget.tpm || null,
+      p_input_tokens: inputTokens,
       p_request_id: requestId,
     });
     if (error) throw new AiGovernanceError('budget_unavailable');
@@ -236,19 +327,22 @@ export const createSupabaseAiStorage = (supabase) => ({
     } : { allowed: false, category: 'budget_unavailable' };
   },
   async finishGeminiRequest(usageId, result) {
-    const { error } = await supabase.from('gemini_api_usage').update({
+    const update = {
       status: result.status,
       provider_status: result.providerStatus,
       error_category: result.errorCategory,
       duration_ms: result.durationMs,
       completed_at: new Date().toISOString(),
-    }).eq('id', usageId);
+    };
+    if (Number.isSafeInteger(result.inputTokens) && result.inputTokens >= 0) update.input_tokens = result.inputTokens;
+    const { error } = await supabase.from('gemini_api_usage').update(update).eq('id', usageId);
     if (error) throw new AiGovernanceError('budget_unavailable');
   },
 });
 
 export const createAiGovernanceService = ({
   storage,
+  environment = process.env,
   now = () => Date.now(),
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   random = Math.random,
@@ -363,15 +457,36 @@ export const createAiGovernanceService = ({
     const baseRetryDelayMs = Number.isFinite(Number(retryBaseDelayMs)) && Number(retryBaseDelayMs) > 0
       ? Math.min(MAX_RETRY_DELAY_MS, Number(retryBaseDelayMs))
       : 1000;
-    const budget = getGeminiModelBudget(model);
+    const budget = getGeminiModelBudget(model, environment);
+    const retryLimit = Number.isSafeInteger(Number(maxRetries))
+      ? Math.min(MAX_GEMINI_RETRIES, Math.max(0, Number(maxRetries)))
+      : DEFAULT_RETRIES;
     let structuredOutputDowngraded = false;
-    let requestBody = body;
-    for (let attempt = 0; attempt <= maxRetries + (structuredOutputDowngraded ? 1 : 0); attempt += 1) {
+    let requestBody = prepareGeminiRequestBody(body, model, budget);
+    const tokenCountCache = new Map();
+    let maxAttempts = 1 + retryLimit;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (signal?.aborted) throw new AiGovernanceError('cancelled');
+      let inputTokens = 0;
+      if (budget.tpm) {
+        const bodyKey = JSON.stringify(requestBody);
+        if (!tokenCountCache.has(bodyKey)) {
+          tokenCountCache.set(bodyKey, countGeminiInputTokens({ endpoint, model, apiKey, requestBody, fetchImpl, timeoutMs: Math.min(5_000, timeoutMs), signal }));
+        }
+        try {
+          inputTokens = await tokenCountCache.get(bodyKey);
+        } catch (error) {
+          safeLog(logger, 'warn', { event: 'gemini_token_count_failed', feature, model, category: error.category || 'budget_unavailable' });
+          throw error;
+        }
+        if (budget.maxInputTokens && inputTokens > budget.maxInputTokens) {
+          throw new AiGovernanceError('app_quota_tpm');
+        }
+      }
       const requestId = randomUUID();
       let reservation;
       try {
-        reservation = await store.reserveGeminiRequest(model, feature, budget, requestId, now());
+        reservation = await store.reserveGeminiRequest(model, feature, budget, requestId, now(), inputTokens);
       } catch {
         safeLog(logger, 'error', { event: 'gemini_usage_control_unavailable', feature, model, requestId });
         throw new AiGovernanceError('budget_unavailable', { requestId });
@@ -380,6 +495,7 @@ export const createAiGovernanceService = ({
         const category = {
           quota_rpm: 'app_quota_rpm',
           quota_daily: 'app_quota_daily',
+          quota_tpm: 'app_quota_tpm',
           quota_unknown: 'quota_unknown',
           budget_unavailable: 'budget_unavailable',
         }[reservation?.category] || 'budget_unavailable';
@@ -388,7 +504,7 @@ export const createAiGovernanceService = ({
       }
 
       const startedAt = now();
-      safeLog(logger, 'info', { event: 'gemini_request_started', feature, model, requestId, attempt: attempt + 1, minuteCount: reservation.minuteCount ?? null, dailyCount: reservation.dailyCount ?? null });
+      safeLog(logger, 'info', { event: 'gemini_request_started', feature, model, requestId, attempt: attempt + 1, minuteCount: reservation.minuteCount ?? null, dailyCount: reservation.dailyCount ?? null, reservedInputTokens: inputTokens });
       let status = null;
       const controller = new AbortController();
       const abortFromCaller = () => controller.abort(signal.reason);
@@ -408,6 +524,7 @@ export const createAiGovernanceService = ({
           const failure = classifyGeminiFailure({ status: response.status, payload, retryAfter: response.headers?.get?.('retry-after') });
           await store.finishGeminiRequest(reservation.usageId, {
             status: 'failed', providerStatus: response.status, errorCategory: failure.category, durationMs: now() - startedAt,
+            inputTokens: payload?.usageMetadata?.promptTokenCount,
           }).catch(() => {});
           safeLog(logger, 'warn', { event: 'gemini_request_failed', feature, model, requestId, attempt: attempt + 1, providerStatus: response.status, category: failure.category, durationMs: now() - startedAt });
           const generation = requestBody?.generationConfig || requestBody?.generation_config;
@@ -420,10 +537,11 @@ export const createAiGovernanceService = ({
             requestBody = { ...requestBody, generationConfig: downgradedGeneration };
             delete requestBody.generation_config;
             structuredOutputDowngraded = true;
+            if (attempt + 1 >= maxAttempts) maxAttempts = attempt + 2;
             safeLog(logger, 'warn', { event: 'gemini_structured_output_downgraded', feature, model, requestId, providerStatus: response.status, validationRequired: typeof validateResponse === 'function' });
             continue;
           }
-          if (failure.retryable && attempt < maxRetries + (structuredOutputDowngraded ? 1 : 0)) {
+          if (failure.retryable && attempt + 1 < maxAttempts) {
             const providerDelayMs = failure.category === 'quota_rpm' ? (failure.retryAfterSeconds || 0) * 1000 : 0;
             if (providerDelayMs > MAX_RETRY_DELAY_MS) {
               throw new AiGovernanceError('quota_rpm', { providerStatus: response.status, retryAfterSeconds: failure.retryAfterSeconds, requestId });
@@ -445,9 +563,10 @@ export const createAiGovernanceService = ({
             const validationCategory = !text ? 'empty_response' : !structured ? 'invalid_json' : 'schema_validation';
             await store.finishGeminiRequest(reservation.usageId, {
               status: 'failed', providerStatus: status, errorCategory: validationCategory, durationMs: now() - startedAt,
+              inputTokens: payload?.usageMetadata?.promptTokenCount,
             }).catch(() => {});
             safeLog(logger, 'warn', { event: 'gemini_response_invalid', feature, model, requestId, attempt: attempt + 1, providerStatus: status, category: validationCategory, validationResult: false, durationMs: now() - startedAt });
-            if (attempt < maxRetries + (structuredOutputDowngraded ? 1 : 0)) {
+            if (attempt + 1 < maxAttempts) {
               const exponentialMs = Math.min(baseRetryDelayMs * (2 ** attempt), MAX_RETRY_DELAY_MS);
               const jitteredMs = Math.min(MAX_RETRY_DELAY_MS, Math.round(exponentialMs * (0.9 + random() * 0.2)));
               await sleep(jitteredMs);
@@ -456,7 +575,7 @@ export const createAiGovernanceService = ({
             throw new AiGovernanceError(validationCategory, { providerStatus: status, requestId });
           }
         }
-        await store.finishGeminiRequest(reservation.usageId, { status: 'success', providerStatus: status, errorCategory: null, durationMs: now() - startedAt }).catch(() => {});
+        await store.finishGeminiRequest(reservation.usageId, { status: 'success', providerStatus: status, errorCategory: null, durationMs: now() - startedAt, inputTokens: payload?.usageMetadata?.promptTokenCount }).catch(() => {});
         safeLog(logger, 'info', { event: 'gemini_request_succeeded', feature, model, requestId, attempt: attempt + 1, durationMs: now() - startedAt, validationResult: true, promptTokens: payload?.usageMetadata?.promptTokenCount ?? null, outputTokens: payload?.usageMetadata?.candidatesTokenCount ?? null });
         return { payload, requestId };
       } catch (error) {
@@ -467,9 +586,10 @@ export const createAiGovernanceService = ({
           : classifyGeminiFailure({ status, error: observedError });
         await store.finishGeminiRequest(reservation.usageId, {
           status: 'failed', providerStatus: status, errorCategory: failure.category, durationMs: now() - startedAt,
+          inputTokens: null,
         }).catch(() => {});
         safeLog(logger, 'warn', { event: 'gemini_request_failed', feature, model, requestId, attempt: attempt + 1, providerStatus: status, category: failure.category, durationMs: now() - startedAt });
-        if (failure.retryable && attempt < maxRetries + (structuredOutputDowngraded ? 1 : 0) && !signal?.aborted) {
+        if (failure.retryable && attempt + 1 < maxAttempts && !signal?.aborted) {
           const exponentialMs = Math.min(baseRetryDelayMs * (2 ** attempt), MAX_RETRY_DELAY_MS);
           const jitteredMs = Math.min(MAX_RETRY_DELAY_MS, Math.round(exponentialMs * (0.9 + random() * 0.2)));
           await sleep(jitteredMs);

@@ -83,7 +83,8 @@ test('defaults to the exact OpenRouter preset with Gemma fallback configured', (
 
 test('serializes a Chat Completions request to the exact endpoint and preserves preset-managed settings', async () => {
   let captured;
-  const service = makeService();
+  let geminiCalls = 0;
+  const service = makeService(baseEnvironment, { requestGemini: async () => { geminiCalls += 1; return geminiResponse(); } });
   const result = await service.request(requestArgs({
     openRouterOptions: { tools: [{ type: 'openrouter:web_search' }], provider: { max_price: { prompt: 99, completion: 99 } } },
     fetchImpl: async (url, options) => {
@@ -103,6 +104,7 @@ test('serializes a Chat Completions request to the exact endpoint and preserves 
   assert.equal(Object.hasOwn(captured.body, 'temperature'), false);
   assert.equal(Object.hasOwn(captured.body, 'max_tokens'), false);
   assert.equal(result.provider, 'openrouter');
+  assert.equal(geminiCalls, 0);
   assert.equal(result.model, 'resolved/provider-model');
   assert.equal(result.payload.candidates[0].content.parts[0].text, '{"analysis":"verified"}');
   assert.equal(result.latencyMs >= 0, true);
@@ -112,7 +114,7 @@ test('uses Gemini as a directly selected primary provider without re-entering fa
   let received;
   let openRouterCalls = 0;
   let geminiCalls = 0;
-  const service = makeService({ ...baseEnvironment, AI_PROVIDER: 'gemini' }, {
+  const service = makeService({ ...baseEnvironment, AI_PROVIDER: 'gemini', GEMINI_MAX_RETRIES: '0' }, {
     requestGemini: async (options) => { geminiCalls += 1; received = options; return geminiResponse(); },
   });
   const result = await service.request(requestArgs({
@@ -122,6 +124,7 @@ test('uses Gemini as a directly selected primary provider without re-entering fa
   assert.equal(received.model, 'gemma-4-31b-it');
   assert.equal(received.baseUrl, 'https://generativelanguage.googleapis.com/v1beta');
   assert.equal(received.retryBaseDelayMs, 100);
+  assert.equal(received.maxRetries, 0);
   assert.equal(result.provider, 'gemini');
   assert.equal(result.fallbackReason, null);
   assert.equal(geminiCalls, 1);
@@ -470,6 +473,15 @@ test('returns a safe unavailable error and logs both failures when Gemini fallba
   assert.equal(logs.includes('synthetic-gemini-secret'), false);
   assert.equal(logs.includes('private Gemini detail'), false);
   assert.equal(logs.includes('private OpenRouter detail'), false);
+});
+
+test('preserves Gemini token-safety blocks instead of misreporting them as provider failures', async () => {
+  const service = makeService(baseEnvironment, {
+    requestGemini: async () => { throw Object.assign(new Error('Gemini input-token safety limit'), { category: 'app_quota_tpm', provider: 'gemini' }); },
+  });
+  await assert.rejects(service.request(requestArgs({
+    fetchImpl: async () => new Response(JSON.stringify({ error: { message: 'temporarily unavailable' } }), { status: 503 }),
+  })), (error) => error.category === 'app_quota_tpm');
 });
 
 test('caller cancellation aborts OpenRouter without invoking Gemini fallback', async () => {
