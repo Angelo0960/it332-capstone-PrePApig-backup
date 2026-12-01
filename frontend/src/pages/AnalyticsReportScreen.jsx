@@ -35,6 +35,7 @@ import BottomNav from '../components/BottomNav';
 import ProfitAnalysisView from '../components/ProfitAnalysisView.jsx';
 import InventoryPurchaseBreakdown from '../components/InventoryPurchaseBreakdown.js';
 import BatchGrowthChart from '../components/BatchGrowthChart.js';
+import FeedForecastPlanSummary from '../components/FeedForecastPlanSummary.js';
 // ─── IMPORT FROM CENTRAL api.js ───────────────────────────────
 import { API_BASE, getAuthHeaders } from '../api.js';
 import { formatCurrency, formatPricePerKg } from '../utils/formatters.js';
@@ -1598,44 +1599,11 @@ export default function AnalyticsReportsScreen() {
               </button>
             </div>
 
-            {feedForecastMetrics && (
-              <div className="bg-white/90 border border-[#dbeafe] rounded-xl p-4 mb-3 shadow-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                  <span className="text-sm font-bold text-[#252838]">Backend-calculated feed plan</span>
-                  <span className="text-[10px] text-[#555B6E]">week of {feedForecastMetrics.date}</span>
-                </div>
-                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#252838]">
-                  <span>Total projected need: <strong>{feedForecastMetrics.totalForecastKg} kg</strong></span>
-                  <span>50 kg bag equivalent: <strong>{feedForecastMetrics.bagEquivalent}</strong></span>
-                  <span>Rounded whole bags for total need: <strong>{feedForecastMetrics.wholeBagsForTotalNeed}</strong></span>
-                  <span>Estimated consumption cost: <strong>{formatCurrency(feedForecastMetrics.estimatedCostPhp)}</strong></span>
-                </div>
-                {feedForecastMetrics.reconciliationStatus === 'partial' && (
-                  <p className="mt-2 text-[10px] text-amber-800">This total is partial because one or more feed types have no usable forecast history.</p>
-                )}
-                <p className="mt-1 text-[10px] text-[#555B6E]">Whole-bag count covers the total projected need before considering stock; cost uses each ration type’s latest available uploaded price records.</p>
-                {feedForecastMetrics.costStatus === 'unavailable_missing_ration_price' && (
-                  <p className="mt-1 text-[10px] text-amber-800">Cost is unavailable because a projected feed type has no usable uploaded price record.</p>
-                )}
-                {feedStockSnapshot && (
-                  <div className="mt-3 border-t border-gray-200 pt-2 text-[10px] text-[#555B6E]">
-                    <p>Recorded feed stock: <strong>{feedStockSnapshot.totalRecordedStockKg == null ? 'unavailable' : `${feedStockSnapshot.totalRecordedStockKg} kg total`}</strong></p>
-                    {feedForecastMetrics.rationForecasts?.length > 0 && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
-                        {feedForecastMetrics.rationForecasts.map((ration) => {
-                          const stock = feedStockSnapshot.rationForecasts?.find((row) => row.rationCode === ration.rationCode);
-                          return (
-                            <span key={ration.rationCode}>
-                              {ration.feedStage || ration.rationCode} ({ration.rationCode}) need: <strong>{ration.forecastKg == null ? 'insufficient history' : `${ration.forecastKg} kg`}</strong> · stock: <strong>{stock?.stockQuantityKg == null ? 'unavailable' : `${stock.stockQuantityKg} kg`}</strong> · estimated cost: <strong>{formatCurrency(ration.estimatedCostPhp)}</strong>
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
+            <FeedForecastPlanSummary
+              metrics={feedForecastMetrics}
+              stockSnapshot={feedStockSnapshot}
+              formatCurrency={formatCurrency}
+            />
 
             {feedForecastAi && (
               <div className="bg-white/90 border border-[#ffd1df] rounded-xl p-4 mb-3 shadow-sm">
