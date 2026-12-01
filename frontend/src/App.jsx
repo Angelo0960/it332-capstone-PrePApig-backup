@@ -11,6 +11,7 @@ const FarmManagementScreen = lazy(() => import('./pages/FarmManagementScreen.jsx
 import { registerFcmToken, API_BASE, getAuthHeaders, preloadInitialData } from './api.js';
 import { recoverInterruptedSync, syncOfflineQueue, getOfflineStatus, retryOfflineItem, discardOfflineItem, offlineEvents, getOwnerId, handleOfflineFetch } from './services/offlineSync.js';
 import { ConfirmationProvider, useConfirmation } from './components/ConfirmationDialog.jsx';
+import { clearReportAiMemory } from './utils/reportAiMemory.js';
 import './App.css';
 
 const tabKeys = ['/dashboard', '/feeds', '/reports', '/vaccination'];
@@ -180,6 +181,7 @@ function AppContent() {
   const [isLoading, setIsLoading] = useState(true);
 
   const logoutExpiredSession = () => {
+    clearReportAiMemory();
     localStorage.removeItem('token');
     setIsLoggedIn(false);
   };
