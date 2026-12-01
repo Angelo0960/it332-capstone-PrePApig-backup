@@ -324,3 +324,17 @@ test('incomplete model output is classified and includes its finish reason', asy
     requestGemini: async () => ({ payload: { modelVersion: 'gemini-3.8-flash', candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [] } }] } }),
   }), (error) => error.category === 'provider_error' && error.providerCode === 'MAX_TOKENS');
 });
+
+test('valuation change metric is accepted and diagnostics identify unsupported numbers', async () => {
+  const context = { financialIndicators: { standingValueLessCosts: 100, feedUsageCost: 50, standingValueMarginPct: 50, totalRecordedCosts: 50, valuationChangePerPhpPerKg: 20 } };
+  await generateProfitAnalysis({ context, requestProvider: async ({body, validateResponse}) => {
+    const valid = makeStructuredAnalysis();
+    valid.marketPriceSensitivity.metricReferences = ['valuationChangePerPhpPerKg'];
+    assert.equal(validateResponse(valid), true);
+    assert.match(body.contents[0].parts[0].text, /Exact output schema:/);
+    const invalid = {...valid, suggestion: 'Spend PHP 999999.'};
+    assert.equal(validateResponse(invalid), false);
+    assert.ok(validateResponse.diagnose(invalid).includes('unsupported_numbers'));
+    return {provider:'gemini', payload:{candidates:[{content:{parts:[{text:JSON.stringify(valid)}]}}]}};
+  }});
+});
