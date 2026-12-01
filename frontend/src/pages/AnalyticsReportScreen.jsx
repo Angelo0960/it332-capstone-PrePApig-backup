@@ -744,11 +744,17 @@ export default function AnalyticsReportsScreen() {
       breakdown[type] += Number(e.amount);
     });
     const total = Object.values(breakdown).reduce((a, b) => a + b, 0);
-    return Object.keys(breakdown).map((name) => ({
-      name,
-      value: Math.round(breakdown[name] * 100) / 100,
-      color: name === 'Feeds' ? '#10B981' : name === 'Vaccines' ? '#3B82F6' : '#F59E0B',
-    }));
+    return Object.keys(breakdown).map((name) => {
+      const category = String(name || '').trim().toLowerCase();
+      const color = category.includes('feed')
+        ? '#10B981'
+        : category.includes('vaccin') ? '#3B82F6' : '#F59E0B';
+      return {
+        name,
+        value: Math.round(breakdown[name] * 100) / 100,
+        color,
+      };
+    });
   };
 
   // 5. Vaccination summary
