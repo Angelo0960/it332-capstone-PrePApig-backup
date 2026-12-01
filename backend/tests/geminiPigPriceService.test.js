@@ -55,9 +55,9 @@ test('legacy Gemini price import path uses the centralized provider without sear
   assert.equal(request.body.contents[0].parts[0].text.includes('172.73'), true);
 });
 
-test('central provider reports missing configuration without exposing a key', async () => {
+test('central provider reports unavailable when neither configured provider can run', async () => {
   await assert.rejects(
     generatePigPriceAnalysis({ locations: ['Calaca', 'Lemery', 'Balayan'], apiKey: '' }),
-    (error) => error.category === 'not_configured' && !error.message.includes('key value'),
+    (error) => error.category === 'fallback_unavailable' && /both configured providers/i.test(error.message),
   );
 });

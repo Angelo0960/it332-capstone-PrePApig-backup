@@ -6,7 +6,7 @@ const AI_ERROR_MESSAGES = Object.freeze({
   quota_unknown: 'AI provider quota is exhausted or unavailable. No automatic retry was made.',
   invalid_request: 'The AI provider rejected the analysis request format. The request was not retried.',
   authentication: 'AI provider authentication failed. Check the backend key configuration.',
-  billing: 'AI provider billing or credit restrictions blocked the request. No provider switch was made.',
+  billing: 'AI provider billing or credit restrictions blocked the request. Wait or check the configured provider billing.',
   permission: 'AI provider permission denied. Check the configured project and model access.',
   provider_not_found: 'The configured AI endpoint or preset was not found. Check the backend configuration.',
   timeout: 'AI analysis timed out. Try again later.',
@@ -20,6 +20,7 @@ const AI_ERROR_MESSAGES = Object.freeze({
   budget_unavailable: 'AI usage controls are unavailable, so no new provider request was sent.',
   request_in_progress: 'The same analysis is already being generated. Try again shortly.',
   not_configured: 'AI analysis is not configured on the backend.',
+  fallback_unavailable: 'AI analysis is temporarily unavailable from both configured providers. Try again later.',
 });
 
 export const getAiErrorMessage = (category, fallback) => (

@@ -25,4 +25,5 @@ test('maps permanent provider and response-validation failures to actionable saf
   assert.match(getAiErrorMessage('provider_not_found'), /preset|endpoint.*not found/i);
   assert.match(getAiErrorMessage('timeout'), /timed out/i);
   assert.match(getAiErrorMessage('schema_validation'), /required analysis fields/i);
+  assert.match(getAiErrorMessage('fallback_unavailable'), /both configured providers/i);
 });

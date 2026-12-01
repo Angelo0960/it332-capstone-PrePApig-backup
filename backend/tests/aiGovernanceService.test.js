@@ -60,6 +60,7 @@ test('maps both app safety caps and provider quotas to rate-limit HTTP status', 
   assert.equal(getAiErrorHttpStatus('quota_daily'), 429);
   assert.equal(getAiErrorHttpStatus('quota_rpm'), 429);
   assert.equal(getAiErrorHttpStatus('budget_unavailable'), 503);
+  assert.equal(getAiErrorHttpStatus('fallback_unavailable'), 503);
   assert.equal(getAiErrorHttpStatus('unknown_category'), 502);
 });
 
@@ -69,6 +70,8 @@ test('classifies daily quota, temporary rate limit, permission, authentication, 
   assert.equal(classifyGeminiFailure({ status: 403, payload: { error: { status: 'PERMISSION_DENIED', message: 'Forbidden' } } }).category, 'permission');
   assert.equal(classifyGeminiFailure({ status: 401, payload: { error: { status: 'UNAUTHENTICATED', message: 'Invalid API key' } } }).category, 'authentication');
   assert.equal(classifyGeminiFailure({ error: new TypeError('network down') }).category, 'network');
+  assert.equal(classifyGeminiFailure({ error: Object.assign(new Error('request timed out'), { name: 'TimeoutError' }) }).category, 'timeout');
+  assert.equal(classifyGeminiFailure({ error: Object.assign(new Error('caller stopped'), { name: 'AbortError' }) }).category, 'cancelled');
 });
 
 test('uses provider-neutral text for generic AI provider and quota failures', () => {
@@ -97,6 +100,34 @@ test('retries schema-invalid Gemini output before accepting a valid structured r
   });
   assert.equal(calls, 2);
   assert.equal(result.payload.candidates[0].content.parts[0].text, '{"analysis":"complete"}');
+  assert.deepEqual(storage.usage.map((entry) => entry.status), ['failed', 'success']);
+});
+
+test('downgrades unsupported Gemini structured output once and preserves JSON validation', async () => {
+  const storage = makeStorage();
+  const service = createAiGovernanceService({ storage, sleep: async () => {} });
+  const requests = [];
+  const result = await service.requestGemini({
+    model: 'gemma-4-31b-it',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    feature: 'structured-test',
+    apiKey: 'synthetic-key',
+    body: {
+      contents: [{ role: 'user', parts: [{ text: 'return JSON' }] }],
+      generationConfig: { responseMimeType: 'application/json', responseJsonSchema: { type: 'object' }, temperature: 0.2 },
+    },
+    maxRetries: 0,
+    validateResponse: (value) => value?.analysis === 'complete',
+    fetchImpl: async (url, options) => {
+      requests.push({ url: String(url), body: JSON.parse(options.body) });
+      if (requests.length === 1) return new Response(JSON.stringify({ error: { status: 'INVALID_ARGUMENT', message: 'responseJsonSchema is not supported for this model' } }), { status: 400 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"analysis":"complete"}' }] } }] }), { status: 200 });
+    },
+  });
+  assert.equal(result.payload.candidates[0].content.parts[0].text, '{"analysis":"complete"}');
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url, 'https://generativelanguage.googleapis.com/v1beta/models/gemma-4-31b-it:generateContent');
+  assert.deepEqual(requests[1].body.generationConfig, { temperature: 0.2 });
   assert.deepEqual(storage.usage.map((entry) => entry.status), ['failed', 'success']);
 });
 
@@ -270,7 +301,7 @@ test('retries one provider timeout unless the caller cancelled the request', asy
     model: 'gemini-3.8-flash', feature: 'profit_analysis', apiKey: 'test-key', body: {}, maxRetries: 1,
     fetchImpl: async () => {
       attempts += 1;
-      if (attempts === 1) throw Object.assign(new Error('request timeout'), { name: 'AbortError' });
+      if (attempts === 1) throw Object.assign(new Error('request timeout'), { name: 'TimeoutError' });
       return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{}' }] } }] }), { status: 200 });
     },
   });
@@ -286,8 +317,8 @@ test('retries one provider timeout unless the caller cancelled the request', asy
   await assert.rejects(service.requestGemini({
     model: 'gemini-3.8-flash', feature: 'profit_analysis', apiKey: 'test-key', body: {}, maxRetries: 1, signal: cancelled.signal,
     fetchImpl: async () => { cancelledAttempts += 1; throw Object.assign(new Error('request aborted'), { name: 'AbortError' }); },
-  }), (error) => error.category === 'network');
-  assert.equal(cancelledAttempts, 1);
+  }), (error) => error.category === 'cancelled');
+  assert.equal(cancelledAttempts, 0);
 });
 
 test('does not retry before a provider Retry-After that exceeds the bounded wait', async () => {
