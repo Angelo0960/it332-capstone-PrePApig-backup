@@ -41,7 +41,7 @@ import { API_BASE, getAuthHeaders } from '../api.js';
 import { formatCurrency, formatPricePerKg } from '../utils/formatters.js';
 import { getUserCacheKey, readCache, writeCache } from '../utils/cache.js';
 import { buildBatchDisplayNames } from '../utils/batchNames.js';
-import { buildBatchGrowthChartModel } from '../utils/batchGrowthChart.js';
+import { buildBatchGrowthChartModel, buildBatchGrowthCsvRows, csvCell } from '../utils/batchGrowthChart.js';
 import { shouldResetFeedForecastAi } from '../utils/feedForecastAiState.js';
 import { getAiErrorMessage } from '../utils/aiErrorMessages.js';
 import { isCurrentAiRequest } from '../utils/aiRequestState.js';
@@ -171,7 +171,7 @@ export default function AnalyticsReportsScreen() {
 
   const getDateQuery = () => getReportDateQuery(dateRange);
   const growthOwnerKey = getUserCacheKey();
-  const batchGrowthHistory = batchGrowthResult.ownerKey === growthOwnerKey
+  const batchGrowthHistory = batchGrowthResult.ownerKey === growthOwnerKey && batchGrowthResult.dateRange === dateRange
     ? batchGrowthResult
     : EMPTY_BATCH_GROWTH_HISTORY;
   const financialBatch = selectedBatch === 'All Batches'
@@ -555,7 +555,8 @@ export default function AnalyticsReportsScreen() {
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch(`${API_BASE}/reports/batch-growth-history`, {
+    const growthDateQuery = getReportDateQuery(dateRange);
+    fetch(`${API_BASE}/reports/batch-growth-history?${growthDateQuery}`, {
       headers: getAuthHeaders(),
       signal: controller.signal,
       cache: 'no-store',
@@ -567,6 +568,7 @@ export default function AnalyticsReportsScreen() {
       if (controller.signal.aborted) return;
       setBatchGrowthResult({
         ownerKey: growthOwnerKey,
+        dateRange,
         loading: false,
         available: result.available !== false,
         batches: Array.isArray(result.batches) ? result.batches : [],
@@ -577,6 +579,7 @@ export default function AnalyticsReportsScreen() {
       if (requestError.name === 'AbortError' || controller.signal.aborted) return;
       setBatchGrowthResult({
         ownerKey: growthOwnerKey,
+        dateRange,
         loading: false,
         available: false,
         batches: [],
@@ -585,7 +588,7 @@ export default function AnalyticsReportsScreen() {
       });
     });
     return () => controller.abort();
-  }, [growthOwnerKey]);
+  }, [growthOwnerKey, dateRange]);
 
   useEffect(() => subscribeToFinancialDataChanges(() => {
     setFinancialRefreshKey((current) => current + 1);
@@ -1083,7 +1086,10 @@ export default function AnalyticsReportsScreen() {
       `Recorded ledger balance (sales less recorded expense outflows; not full profit): ${financial ? financial.recordedProfit : 'Unavailable'}`,
       'Basis: Sales minus all recorded expense outflows by transaction date; unrecorded lifecycle costs excluded.',
       'Month,Recorded sales,Recorded expense outflows,Recorded ledger balance',
-      ...(financial?.monthly || []).map((row) => `${row.month},${row.revenue},${row.expenses},${row.profit}`),
+      ...(financial?.monthly || []).map((row) => [row.month, row.revenue, row.expenses, row.profit].map(csvCell).join(',')),
+      '',
+      'Pig Growth Trend',
+      ...buildBatchGrowthCsvRows(batchGrowthChartModel).map((row) => row.map(csvCell).join(',')),
     ].join('\n');
     const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');

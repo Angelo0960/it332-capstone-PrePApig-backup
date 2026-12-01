@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { buildBatchGrowthChartModel } from '../src/utils/batchGrowthChart.js';
-import BatchGrowthChart from '../src/components/BatchGrowthChart.js';
+import { buildBatchGrowthChartModel, buildBatchGrowthCsvRows } from '../src/utils/batchGrowthChart.js';
+import BatchGrowthChart, { GrowthTooltip } from '../src/components/BatchGrowthChart.js';
 
 const batches = [
   { id: 'batch-a', batch_code: 'A' },
@@ -14,43 +14,96 @@ const displayNames = new Map([
   ['batch-b', 'Batch 02'],
 ]);
 const history = [
-  { date: '2026-01-03', batch_id: 'batch-b', average_weight_kg: 20, recorded_pig_count: 3 },
-  { date: '2026-01-01', batch_id: 'batch-a', average_weight_kg: 10, recorded_pig_count: 2 },
-  { date: '2026-01-03', batch_id: 'batch-a', average_weight_kg: 15, recorded_pig_count: 2 },
+  { batch_id: 'batch-b', batch_code: 'B', age_days: 12, average_weight_kg: 20, recorded_pig_count: 3, weight_source: 'estimated' },
+  { batch_id: 'batch-a', batch_code: 'A', age_days: 2, average_weight_kg: 10, recorded_pig_count: 2, weight_source: 'measured' },
+  { batch_id: 'batch-a', batch_code: 'A', age_days: 0, average_weight_kg: 9, recorded_pig_count: 2, weight_source: 'baseline' },
+  { batch_id: 'batch-a', batch_code: 'A', age_days: 12, average_weight_kg: 15, recorded_pig_count: 2, weight_source: 'measured' },
+  { batch_id: 'batch-a', batch_code: 'A', age_days: 12, average_weight_kg: 16, recorded_pig_count: 2, weight_source: 'estimated' },
 ];
 
-test('builds chronologically ordered batch series without interpolating missing dates', () => {
+test('builds numeric-age series for each batch and distinguishes estimates', () => {
   const model = buildBatchGrowthChartModel({ history, batches, displayNames });
 
-  assert.deepEqual(model.series.map(({ batchId, name }) => ({ batchId, name })), [
-    { batchId: 'batch-a', name: 'Batch 01' },
-    { batchId: 'batch-b', name: 'Batch 02' },
+  assert.deepEqual(model.series.map(({ batchId, name, source, sourceLabel, strokeDasharray }) => ({
+    batchId, name, source, sourceLabel, strokeDasharray,
+  })), [
+    { batchId: 'batch-a', name: 'Batch 01 · Measured', source: 'measured', sourceLabel: 'Measured weight', strokeDasharray: undefined },
+    { batchId: 'batch-a', name: 'Batch 01 · Batch-start baseline', source: 'baseline', sourceLabel: 'Verified batch-start baseline', strokeDasharray: undefined },
+    { batchId: 'batch-a', name: 'Batch 01 · FCR estimate', source: 'estimated', sourceLabel: 'FCR-based estimate', strokeDasharray: '6 4' },
+    { batchId: 'batch-b', name: 'Batch 02 · FCR estimate', source: 'estimated', sourceLabel: 'FCR-based estimate', strokeDasharray: '6 4' },
   ]);
-  assert.deepEqual(model.data, [
-    { date: '2026-01-01', batch_batcha: 10, samples: { batch_batcha: 2 } },
-    { date: '2026-01-03', batch_batchb: 20, batch_batcha: 15, samples: { batch_batchb: 3, batch_batcha: 2 } },
-  ]);
+  assert.notEqual(model.series[0].color, model.series[3].color);
+  assert.deepEqual(model.data.map(({ age_days }) => age_days), [0, 2, 12]);
+  const ageTwelve = model.data.find(({ age_days }) => age_days === 12);
+  assert.deepEqual(ageTwelve, {
+    age_days: 12,
+    batch_0_measured: 15,
+    batch_0_estimated: 16,
+    batch_1_estimated: 20,
+    samples: { batch_0_measured: 2, batch_0_estimated: 2, batch_1_estimated: 3 },
+    sources: {
+      batch_0_measured: { batchName: 'Batch 01', weightSource: 'measured', weightSourceLabel: 'Measured weight', averageWeightKg: 15, recordedPigCount: 2 },
+      batch_0_estimated: { batchName: 'Batch 01', weightSource: 'estimated', weightSourceLabel: 'FCR-based estimate', averageWeightKg: 16, recordedPigCount: 2 },
+      batch_1_estimated: { batchName: 'Batch 02', weightSource: 'estimated', weightSourceLabel: 'FCR-based estimate', averageWeightKg: 20, recordedPigCount: 3 },
+    },
+  });
 });
 
-test('limits the growth graph to a selected batch', () => {
+test('limits growth trend to the selected batch without changing age sort', () => {
   const model = buildBatchGrowthChartModel({ history, batches, displayNames, selectedBatchId: 'batch-b' });
 
   assert.deepEqual(model.series.map(({ batchId }) => batchId), ['batch-b']);
-  assert.deepEqual(model.data, [
-    { date: '2026-01-03', batch_batchb: 20, samples: { batch_batchb: 3 } },
-  ]);
+  assert.deepEqual(model.data, [{
+    age_days: 12,
+    batch_1_estimated: 20,
+    samples: { batch_1_estimated: 3 },
+    sources: {
+      batch_1_estimated: { batchName: 'Batch 02', weightSource: 'estimated', weightSourceLabel: 'FCR-based estimate', averageWeightKg: 20, recordedPigCount: 3 },
+    },
+  }]);
 });
 
-test('renders batch growth labels and the measured-sample caveat', () => {
+test('renders requested chart title, subtitle, axes, and measured/estimate legend', () => {
   const model = buildBatchGrowthChartModel({ history, batches, displayNames });
   const html = renderToStaticMarkup(h(BatchGrowthChart, { model, loading: false, available: true }));
 
-  assert.match(html, /Pig Growth by Batch/);
-  assert.match(html, /Average recorded weight per pig/);
+  assert.match(html, /Pig Growth Trend/);
+  assert.match(html, /Average pig weight progression by age \(kg\/pig\)/);
+  assert.match(html, /Age \(days\)/);
+  assert.match(html, /Average Weight \(kg\/pig\)/);
+  assert.match(html, /Batch 01 · Measured/);
+  assert.match(html, /Batch 01 · FCR estimate/);
+  assert.match(html, /Batch 01 · Batch-start baseline/);
+  assert.match(html, /verified batch-start baselines/i);
+  assert.match(html, /FCR-based estimates derived from recorded feed usage and are not physical weigh-ins/i);
+});
+
+test('tooltip identifies batch, age, average weight, and source', () => {
+  const model = buildBatchGrowthChartModel({ history, batches, displayNames });
+  const point = model.data.find(({ age_days }) => age_days === 12);
+  const estimate = model.series.find(({ batchId, source }) => batchId === 'batch-a' && source === 'estimated');
+  const html = renderToStaticMarkup(h(GrowthTooltip, {
+    active: true,
+    label: 12,
+    payload: [{ dataKey: estimate.dataKey, value: point[estimate.dataKey], color: estimate.color, name: estimate.name, payload: point }],
+  }));
+
   assert.match(html, /Batch 01/);
-  assert.match(html, /Batch 02/);
-  assert.match(html, /Each date averages only pigs with recorded weights on that date/);
-  assert.match(html, /feed-derived estimates and unverified legacy baselines are excluded/i);
+  assert.match(html, /12 days/);
+  assert.match(html, /16\.00 kg\/pig/);
+  assert.match(html, /FCR-based estimate/);
+});
+
+test('exports growth points with age, average, batch, and source columns', () => {
+  const model = buildBatchGrowthChartModel({ history, batches, displayNames });
+  assert.deepEqual(buildBatchGrowthCsvRows(model), [
+    ['Batch Name', 'Age (days)', 'Average Weight (kg/pig)', 'Weight Source', 'Recorded Pig Count'],
+    ['Batch 01', 0, 9, 'Verified batch-start baseline', 2],
+    ['Batch 01', 2, 10, 'Measured weight', 2],
+    ['Batch 01', 12, 15, 'Measured weight', 2],
+    ['Batch 01', 12, 16, 'FCR-based estimate', 2],
+    ['Batch 02', 12, 20, 'FCR-based estimate', 3],
+  ]);
 });
 
 test('renders a no-history state without substituting current batch weights', () => {
