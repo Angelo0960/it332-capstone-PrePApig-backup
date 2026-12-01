@@ -75,7 +75,16 @@ const hasDisplayablePrice = (point) => {
     && Number.isFinite(min) && Number.isFinite(max) && min > 0 && max >= min;
   return hasPrice || hasRange;
 };
-const availablePricePoints = (points) => (Array.isArray(points) ? points.filter(hasDisplayablePrice) : []);
+const availablePricePoints = (points) => (
+  Array.isArray(points)
+    ? points.filter((point) =>
+        hasDisplayablePrice(point)
+        && point.sourceType === 'official_statistic'
+        && point.sourceKind === 'official_statistic'
+        && point.verificationStatus === 'official_source'
+      )
+    : []
+);
 
 
 
