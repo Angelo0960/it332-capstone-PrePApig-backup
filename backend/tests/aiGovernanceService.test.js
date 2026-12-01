@@ -602,3 +602,19 @@ test('usage logs omit API keys and analytical prompt contents', async () => {
   assert.equal(logs.includes('secret-api-key'), false);
   assert.equal(logs.includes('private farmer data'), false);
 });
+
+test('26B uses bounded prompt JSON, reserves tokens and ignores thought parts', async () => {
+  const storage = makeStorage();
+  const service = createAiGovernanceService({ storage });
+  const result = await service.requestGemini({ model: 'gemma-4-26b-a4b-it', feature: 'profit_analysis', apiKey: 'test-key', maxRetries: 0,
+    body: { contents: [{parts:[{text:'Return JSON'}]}], generationConfig: {responseMimeType:'application/json',responseJsonSchema:{type:'object'},thinkingConfig:{thinkingLevel:'MINIMAL'},maxOutputTokens:32768} },
+    validateResponse: value => value.analysis === 'complete',
+    fetchImpl: async (url, options) => {
+      if (url.endsWith(':countTokens')) return new Response(JSON.stringify({totalTokens:100}));
+      assert.deepEqual(JSON.parse(options.body).generationConfig,{maxOutputTokens:4096});
+      assert.equal(storage.usage.at(-1).inputTokens,356);
+      return new Response(JSON.stringify({candidates:[{content:{parts:[{text:'reasoning',thought:true},{text:'{"analysis":"complete"}'}]}}]}));
+    }
+  });
+  assert.ok(result.payload);
+});

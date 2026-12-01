@@ -45,13 +45,16 @@ export const getAiProviderConfig = (environment = process.env) => {
   };
 };
 
+// Explicit opt-in only: operators must verify free-tier access before listing models.
+const fallbackModels = (environment, primary) => [...new Set([primary, ...String(environment.GEMINI_FREE_FALLBACK_MODELS || '').split(',').map(v => v.trim()).filter(v => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(v))])].slice(0, 2);
+
 export const getAiProviderCacheModel = (environment = process.env) => {
   const config = getAiProviderConfig(environment);
   const primary = config.provider === 'openrouter'
     ? `openrouter:${config.openRouterModel}`
     : config.provider === 'gemini' ? `gemini:${config.geminiModel}` : `unsupported:${config.provider}`;
   return config.provider === 'openrouter' && config.fallbackProvider === 'gemini'
-    ? `${primary}|fallback=gemini:${config.geminiModel}`
+    ? `${primary}|fallback=gemini:${fallbackModels(environment, config.geminiModel).join(",")}`
     : primary;
 };
 
@@ -93,6 +96,7 @@ export class AiProviderError extends Error {
       authentication: 'AI provider authentication failed. Check the backend key configuration.',
       permission: 'AI provider permission denied. Check the configured project and preset access.',
       billing: 'AI provider billing or credit restrictions blocked the request. No retry was made.',
+      provider_cooldown: 'AI provider is temporarily cooling down. Wait before trying again.',
       quota_rpm: 'AI provider request rate limit reached. Wait before trying again.',
       provider_not_found: 'The AI provider endpoint or configured preset was not found.',
       timeout: 'AI analysis timed out. Try again later.',
@@ -254,12 +258,28 @@ export const createAiProviderService = ({
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   random = Math.random,
 } = {}) => {
+  const cooldowns = new Map();
+  const checkCooldown = (provider, model, feature) => {
+    const key = `${provider}:${model}`;
+    const until = cooldowns.get(key) || 0;
+    if (until <= now()) { cooldowns.delete(key); return; }
+    const retryAfterSeconds = Math.ceil((until - now()) / 1000);
+    safeLog(logger, 'warn', { event: 'ai_provider_cooldown_skipped', provider, model, feature, retryAfterSeconds });
+    throw new AiProviderError('provider_cooldown', { provider, model, retryAfterSeconds });
+  };
+  const rememberFailure = (provider, model, error) => {
+    if (![429, 503].includes(error?.providerStatus)) return;
+    const seconds = Math.max(60, Number(error.retryAfterSeconds) || 0);
+    cooldowns.set(`${provider}:${model}`, now() + seconds * 1000);
+  };
   const callGemini = async ({ model, baseUrl, feature, apiKey, body, validateResponse, fetchImpl, signal, timeoutMs, maxRetries, retryBaseDelayMs, storage }) => {
     if (!String(apiKey || '').trim()) throw new AiProviderError('not_configured', { provider: 'gemini', model });
+    checkCooldown('gemini', model, feature);
     try {
       const result = await requestGemini({ model, baseUrl, feature, apiKey, body, validateResponse, fetchImpl, signal, timeoutMs, maxRetries, retryBaseDelayMs, storage });
       return { ...result, provider: 'gemini', model: result.payload?.modelVersion || model };
     } catch (error) {
+      rememberFailure('gemini', model, error);
       if (error && typeof error === 'object') {
         error.provider ||= 'gemini';
         error.model ||= model;
@@ -416,11 +436,26 @@ export const createAiProviderService = ({
     else signal?.addEventListener('abort', abortFromCaller, { once: true });
     const overallTimeout = setTimeout(() => totalController.abort(new DOMException('AI analysis timed out', 'TimeoutError')), totalTimeoutMs);
     const requestSignal = totalController.signal;
+    const callGeminiChain = async (options) => {
+      let lastError;
+      for (const candidate of fallbackModels(environment, options.model)) {
+        if (requestSignal.aborted) throw new AiProviderError('cancelled', { provider: 'gemini', model: candidate });
+        try {
+          const result = await callGemini({ ...options, model: candidate });
+          return validateProviderPayload(result, validateResponse);
+        } catch (error) {
+          lastError = error;
+          // Never bypass application quota, authentication, or validation safeguards.
+          if (!(error.providerStatus === 503 || error.category === 'provider_cooldown')) throw error;
+        }
+      }
+      throw lastError;
+    };
 
     try {
       if (config.provider === 'gemini') {
-        const result = await callGemini({ model: geminiModel, baseUrl: config.geminiBaseUrl, feature, apiKey: geminiKey, body, validateResponse, fetchImpl, signal: requestSignal, timeoutMs: geminiTimeoutMs, maxRetries: geminiRetries, retryBaseDelayMs, storage });
-        return { ...validateProviderPayload(result, validateResponse), fallbackReason: null };
+        const result = await callGeminiChain({ model: geminiModel, baseUrl: config.geminiBaseUrl, feature, apiKey: geminiKey, body, validateResponse, fetchImpl, signal: requestSignal, timeoutMs: geminiTimeoutMs, maxRetries: geminiRetries, retryBaseDelayMs, storage });
+        return { ...result, fallbackReason: null };
       }
       if (config.provider !== 'openrouter') throw new AiProviderError('not_configured', { provider: config.provider });
 
@@ -429,6 +464,7 @@ export const createAiProviderService = ({
         if (!config.hasOpenRouterKey && !String(openRouterApiKey || '').trim()) {
           throw new AiProviderError('not_configured', { provider: 'openrouter', model: config.openRouterModel });
         }
+        checkCooldown('openrouter', config.openRouterModel, feature);
         return await requestOpenRouter({
           feature,
           model: config.openRouterModel,
@@ -443,6 +479,7 @@ export const createAiProviderService = ({
           retryBaseDelayMs,
         });
       } catch (error) {
+        rememberFailure('openrouter', config.openRouterModel, error);
         primaryFailure = error instanceof AiProviderError
           ? error
           : new AiProviderError('provider_error', { provider: 'openrouter', model: config.openRouterModel });
@@ -450,7 +487,7 @@ export const createAiProviderService = ({
       if (requestSignal.aborted || primaryFailure.category === 'cancelled') throw primaryFailure;
       const fallbackEligible = [
         'not_configured', 'authentication', 'billing', 'permission', 'provider_not_found', 'quota_rpm',
-        'timeout', 'network', 'provider_error', 'empty_response', 'invalid_json', 'truncated_response', 'schema_validation',
+        'timeout', 'network', 'provider_error', 'empty_response', 'invalid_json', 'truncated_response', 'schema_validation', 'provider_cooldown',
       ].includes(primaryFailure.category);
       if (config.fallbackProvider !== 'gemini' || !fallbackEligible) throw primaryFailure;
 
@@ -461,7 +498,7 @@ export const createAiProviderService = ({
         requestId: primaryFailure.requestId || null, validationResult: null,
       });
       try {
-        const result = await callGemini({
+        const result = await callGeminiChain({
           model: config.geminiModel,
           baseUrl: config.geminiBaseUrl,
           feature,
@@ -475,7 +512,7 @@ export const createAiProviderService = ({
           retryBaseDelayMs,
           storage,
         });
-        const validated = validateProviderPayload(result, validateResponse);
+        const validated = result;
         const durationMs = Math.max(0, now() - fallbackStartedAt);
         safeLog(logger, 'info', {
           event: 'ai_provider_fallback_succeeded', provider: 'gemini', feature, model: validated.model,

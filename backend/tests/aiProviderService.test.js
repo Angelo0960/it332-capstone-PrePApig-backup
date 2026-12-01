@@ -535,3 +535,34 @@ test('uses a separate Gemini timeout for fallback while preserving free-only rou
   assert.deepEqual(routerBody.provider, { max_price: { prompt: 0, completion: 0 }, require_parameters: false });
   assert.equal(routerBody.model, '@preset/prep-a-pig');
 });
+
+test('503 fallback uses one explicitly configured alternate and skips cooling routes', async () => {
+  let routerCalls = 0;
+  const models = [];
+  let clock = 100000;
+  const service = makeService({...baseEnvironment, GEMINI_FREE_FALLBACK_MODELS: 'gemini-3.5-flash-lite'}, {
+    now: () => clock,
+    requestGemini: async ({model}) => {
+      models.push(model);
+      if (model === 'gemma-4-31b-it') throw Object.assign(new Error('unavailable'), {category:'network', providerStatus:503});
+      return {payload:{...geminiResponse().payload, modelVersion:model}};
+    },
+  });
+  const args = requestArgs({fetchImpl: async () => {routerCalls++; return new Response('{}', {status:429, headers:{'retry-after':'120'}});}});
+  assert.equal((await service.request(args)).model, 'gemini-3.5-flash-lite');
+  clock += 1000;
+  assert.equal((await service.request(args)).model, 'gemini-3.5-flash-lite');
+  assert.equal(routerCalls, 1);
+  assert.deepEqual(models, ['gemma-4-31b-it','gemini-3.5-flash-lite','gemini-3.5-flash-lite']);
+});
+
+test('alternate model never bypasses app quota or invalid output', async () => {
+  for (const category of ['app_quota_tpm','schema_validation']) {
+    let calls = 0;
+    const service = makeService({...baseEnvironment, GEMINI_FREE_FALLBACK_MODELS:'gemini-3.5-flash-lite'}, {
+      requestGemini: async () => {calls++; throw Object.assign(new Error(category), {category});},
+    });
+    await assert.rejects(service.request(requestArgs({fetchImpl:async()=>new Response('{}',{status:429})})));
+    assert.equal(calls,1);
+  }
+});

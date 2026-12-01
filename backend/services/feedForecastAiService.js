@@ -5,7 +5,7 @@ import { requestAiProvider, getAiProviderCacheModel } from './aiProviderService.
 import { AiProviderError } from './aiProviderService.js';
 import { runCachedAiAnalysis } from './aiGovernanceService.js';
 
-const extractText = (payload) => payload?.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('').trim() || '';
+const extractText = (payload) => payload?.candidates?.[0]?.content?.parts?.filter(part => part?.thought !== true).map((part) => part.text || '').join('').trim() || '';
 
 const parseJson = (text) => {
   try { return JSON.parse(text); } catch {
