@@ -88,15 +88,34 @@ const availablePricePoints = (points) => (
 
 
 
+const localDateString = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
 const getReportDateQuery = (dateRange) => {
+  const custom = /^Custom: (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})$/.exec(dateRange);
+  if (custom) return `from=${custom[1]}&to=${custom[2]}`;
   const end = new Date();
   const start = new Date(end);
   if (dateRange === 'This month') start.setDate(1);
   else if (dateRange === 'Last 90 days') start.setDate(start.getDate() - 89);
   else start.setDate(start.getDate() - 29);
-  return `from=${start.toISOString().slice(0, 10)}&to=${end.toISOString().slice(0, 10)}`;
+  return `from=${localDateString(start)}&to=${localDateString(end)}`;
 };
 
+const validAmount = (v) => v != null && String(v).trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
+const inventoryExpense = (row) => /^(feed|feeds|feed purchase|feed purchases|feed inventory|feed stock|vaccine|vaccines|vaccine purchase|vaccine purchases|vaccine inventory|vaccine stock|vaccination|vaccinations)$/.test(String(row.expense_type || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim());
+const recordedBatchCosts = (data, id) => {
+  const match = (row) => String(row.batch_id) === String(id);
+  const feeds = data.feedRecords.filter(match);
+  const vaccines = data.vaccinationRecords.filter(row => match(row) && String(row.status || '').toLowerCase() === 'completed');
+  const expenses = data.expenses.filter(row => match(row) && !inventoryExpense(row));
+  const sum = (rows, quantity, price) => rows.every(row => validAmount(row[quantity]) && (!price || validAmount(row[price])))
+    ? rows.reduce((total, row) => total + Number(row[quantity]) * (price ? Number(row[price]) : 1), 0) : null;
+  const feed = sum(feeds, 'quantity_kg', 'unit_price_at_usage');
+  const vaccine = sum(vaccines, 'dosage', 'price_per_dose_at_usage');
+  const other = sum(expenses, 'amount');
+  return { feed: feeds.length ? feed : null, vaccine: vaccines.length ? vaccine : null, other, kg: feeds.length ? sum(feeds, 'quantity_kg') : null, dosage: vaccines.length ? sum(vaccines, 'dosage') : null, names: [...new Set(vaccines.map(row => row.vaccine_name).filter(Boolean))],
+    total: feeds.length && vaccines.length && [feed, vaccine, other].every(v => v !== null) ? Math.round((feed + vaccine + other) * 100) / 100 : null };
+};
 const getAnalysisText = (value) => (typeof value === 'string' ? value.trim() : '');
 const hashAnalysisInputs = (inputs) => {
   const serialized = JSON.stringify(inputs);
@@ -116,6 +135,8 @@ export default function AnalyticsReportsScreen() {
 
   // Data state
   const [batches, setBatches] = useState([]);
+  const [lifetimeData, setLifetimeData] = useState(null);
+  const reportRefreshRef = useRef(null);
   const [batchGrowthResult, setBatchGrowthResult] = useState({
     ownerKey: null, loading: false, available: true, batches: [], data: [], message: '',
   });
@@ -164,6 +185,17 @@ export default function AnalyticsReportsScreen() {
 
   // Filters
   const [dateRange, setDateRange] = useState('Last 30 days');
+  const [showCustomRange, setShowCustomRange] = useState(false);
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
+  const today = localDateString(new Date());
+  const validCustomRange = Boolean(customFrom && customTo && customFrom <= customTo && customTo <= today);
+  const openCustomRange = () => {
+    const query = new URLSearchParams(getReportDateQuery(dateRange));
+    setCustomFrom(query.get('from') || today);
+    setCustomTo(query.get('to') || today);
+    setShowCustomRange(true);
+  };
   const [selectedBatch, setSelectedBatch] = useState('All Batches');
   const [showDateDropdown, setShowDateDropdown] = useState(false);
   const [showBatchDropdown, setShowBatchDropdown] = useState(false);
@@ -252,11 +284,7 @@ export default function AnalyticsReportsScreen() {
       const json = await response.json();
       if (!json.success) throw new Error(json.message || 'Failed to load analytics');
       const data = json.data || {};
-      if ([data.feedRecords, data.vaccinationRecords, data.expenses].every(Array.isArray)) {
-        setFeedRecords(data.feedRecords);
-        setVaccinationRecords(data.vaccinationRecords);
-        setExpenses(data.expenses);
-      }
+
       const [batchesResponse, salesResponse, soldResponse] = await Promise.all([
         fetch(`${API_BASE}/pigs/all?all=true`, { headers: getAuthHeaders(), signal, cache: 'no-store' }),
         fetch(`${API_BASE}/sales`, { headers: getAuthHeaders(), signal, cache: 'no-store' }),
@@ -269,6 +297,7 @@ export default function AnalyticsReportsScreen() {
       ]);
       if (!batchesResponse.ok || !batchesJson.success) throw new Error(batchesJson.message || 'Failed to load batches');
       if (!salesResponse.ok || !salesJson.success) throw new Error(salesJson.message || 'Failed to load sales');
+      if (signal?.aborted) return;
       const recordedSaleIds = new Set((salesJson.data || [])
         .filter((sale) => Boolean(sale.batch_id))
         .map((sale) => String(sale.batch_id)));
@@ -294,7 +323,7 @@ export default function AnalyticsReportsScreen() {
       if (err.name === 'AbortError') return;
       setError('Failed to load some data. Please refresh.');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   };
 
@@ -452,6 +481,7 @@ export default function AnalyticsReportsScreen() {
       setAiAnalysis({ ...cachedAnalysis, _cacheKey: cacheKey, _cached: true, _stale: false });
       // Retain analysis without replacing current source prices.
       setAiAnalysisError(null);
+      return;
     }
 
     aiAbortController.current?.abort();
@@ -485,7 +515,7 @@ export default function AnalyticsReportsScreen() {
           return lastKnown ? { ...lastKnown, _stale: true, _refreshFailed: true } : null;
         });
         setAiAnalysisError(json.message || 'No verified official price records are available for analysis.');
-        setPricePoints(availablePricePoints(json.pricePoints));
+        // Keep independently sourced price basis.
         return;
       }
       const result = { ...json, _cacheKey: cacheKey, _cached: false, _stale: false, _refreshFailed: false };
@@ -493,7 +523,7 @@ export default function AnalyticsReportsScreen() {
       setAiAnalysisError(json.cacheMetadata?.error
         ? getAiErrorMessage(json.cacheMetadata.error.category, json.cacheMetadata.error.message)
         : null);
-      setPricePoints(availablePricePoints(json.pricePoints));
+      // AI output must not replace authoritative price observations.
 
     } catch (err) {
       if (err.name === 'AbortError' || !isCurrentAiRequest(controller, aiAbortController.current)) return;
@@ -562,7 +592,8 @@ export default function AnalyticsReportsScreen() {
 
   useEffect(() => {
     const controller = new AbortController();
-    fetchAllData(controller.signal);
+    reportRefreshRef.current = controller;
+    void fetchAllData(controller.signal).finally(() => { if (reportRefreshRef.current === controller) reportRefreshRef.current = null; });
     fetchPigPriceBasis(controller.signal);
     void fetchMarketHistory();
     return () => controller.abort();
@@ -610,19 +641,44 @@ export default function AnalyticsReportsScreen() {
   }), []);
 
   useEffect(() => {
+    let lastRefresh = Date.now();
+    let disposed = false;
+    let ownedController;
+    let timeout;
     const refreshReportsWhenVisible = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible' || reportRefreshRef.current || Date.now() - lastRefresh < 30000) return;
+      lastRefresh = Date.now();
       const controller = new AbortController();
-      void fetchAllData(controller.signal);
-      window.setTimeout(() => controller.abort(), 15000);
+      ownedController = controller;
+      reportRefreshRef.current = controller;
+      timeout = window.setTimeout(() => controller.abort(), 15000);
+      void fetchAllData(controller.signal).finally(() => {
+        window.clearTimeout(timeout);
+        if (reportRefreshRef.current === controller) reportRefreshRef.current = null;
+        if (!disposed && controller.signal.aborted) setLoading(false);
+      });
     };
-    window.addEventListener('visibilitychange', refreshReportsWhenVisible);
+    document.addEventListener('visibilitychange', refreshReportsWhenVisible);
     window.addEventListener('focus', refreshReportsWhenVisible);
     return () => {
-      window.removeEventListener('visibilitychange', refreshReportsWhenVisible);
+      disposed = true;
+      document.removeEventListener('visibilitychange', refreshReportsWhenVisible);
       window.removeEventListener('focus', refreshReportsWhenVisible);
+      window.clearTimeout(timeout);
+      ownedController?.abort();
+      if (reportRefreshRef.current === ownedController) reportRefreshRef.current = null;
     };
   }, [dateRange]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLifetimeData(null);
+    fetch(`${API_BASE}/reports/analytics?from=1900-01-01&to=${localDateString(new Date())}`, { headers: getAuthHeaders(), signal: controller.signal, cache: 'no-store' })
+      .then(async response => { const json = await response.json(); if (!response.ok || !json.success || !['feedRecords','vaccinationRecords','expenses'].every(key => Array.isArray(json.data?.[key]))) throw new Error('Lifetime costs unavailable'); return json.data; })
+      .then(data => { if (!controller.signal.aborted) setLifetimeData(data); })
+      .catch(() => { if (!controller.signal.aborted) setLifetimeData(null); });
+    return () => controller.abort();
+  }, [growthOwnerKey, batches, financialRefreshKey]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -728,6 +784,13 @@ export default function AnalyticsReportsScreen() {
 
   // Backend-owned, persisted report values; the client only formats them for display.
   const financialSummary = financial?.financialSummary || null;
+  const lifetimeCosts = useMemo(() => {
+    const active = batches.filter(b => String(b.status || '').trim().toLowerCase() === 'active' && (selectedBatch === 'All Batches' || b.batch_code === selectedBatch));
+    if (!lifetimeData || !active.length) return null;
+    const costs = active.map(b => recordedBatchCosts(lifetimeData, b.id).total);
+    return costs.every(v => v !== null) ? costs.reduce((a,b) => a+b, 0) : null;
+  }, [lifetimeData, batches, selectedBatch]);
+  const lifetimeNet = lifetimeCosts !== null && financialSummary?.standingValueAvailable && validAmount(financialSummary.standingValue) ? financialSummary.standingValue - lifetimeCosts : null;
   const selectedPricePoint = pricePoints.find((point) => point.location === selectedPriceLocation);
   const selectedPrice = Number(selectedPricePoint?.pricePhpPerKg);
   const referencePrice = Number(pigPriceReference?.pricePhpPerKg);
@@ -1135,89 +1198,28 @@ export default function AnalyticsReportsScreen() {
         return [batch.id, pigResponse.ok && pigResult.success ? pigResult.data || [] : []];
       }));
       const pigMap = new Map(pigsByBatch);
-      const feedByBatch = new Map();
-      (reportData.feedRecords || []).forEach((record) => {
-        const current = feedByBatch.get(record.batch_id) || { kg: 0, cost: 0 };
-        const quantity = Number(record.quantity_kg) || 0;
-        const price = Number(record.unit_price_at_usage);
-        current.kg += quantity;
-        if (Number.isFinite(price) && price >= 0) current.cost += quantity * price;
-        feedByBatch.set(record.batch_id, current);
-      });
-      const vaccineByBatch = new Map();
-      (reportData.vaccinationRecords || []).forEach((record) => {
-        if (String(record.status || '').toLowerCase() !== 'completed') return;
-        const current = vaccineByBatch.get(record.batch_id) || { dosage: 0, cost: 0, costComplete: true, names: [] };
-        const dosage = Number(record.dosage);
-        const price = Number(record.price_per_dose_at_usage);
-        if (Number.isFinite(dosage) && dosage >= 0) current.dosage += dosage;
-        if (record.vaccine_name && !current.names.includes(record.vaccine_name)) current.names.push(record.vaccine_name);
-        const validDosage = record.dosage !== null && record.dosage !== undefined && record.dosage !== '' && Number.isSafeInteger(dosage) && dosage > 0;
-        const validPrice = record.price_per_dose_at_usage !== null && record.price_per_dose_at_usage !== undefined && record.price_per_dose_at_usage !== '' && Number.isFinite(price) && price >= 0;
-        if (validDosage && validPrice) current.cost += dosage * price;
-        else current.costComplete = false;
-        vaccineByBatch.set(record.batch_id, current);
-      });
-      const expensesByBatch = new Map();
-      (reportData.expenses || []).forEach((expense) => {
-        const current = expensesByBatch.get(expense.batch_id) || 0;
-        expensesByBatch.set(expense.batch_id, current + (Number(expense.amount) || 0));
-      });
-      const headers = ['Batch Name', 'Pig ID', 'Breed', 'Sale Date', 'Final Weight (kg)', 'Sale Price per kg', 'Sales Revenue', 'Feed Consumed (bags)', 'Feed Cost', 'Vaccine Name', 'Vaccine Dosage', 'Vaccine Cost', 'Other Recorded Expenses', 'Total Cost', 'Total Profit', 'Profit Margin'];
-      const rows = [['PrepAPig Farm Profit Report'], [], headers];
-      reportBatches.forEach((batch) => {
+      if (!['feedRecords','vaccinationRecords','expenses'].every(key => Array.isArray(reportData[key]))) throw new Error('Incomplete report data');
+      const headers = ['Batch Name', 'Pig ID', 'Breed', 'Sale Date', 'Final Weight (kg)', 'Sale Price per kg', 'Sales Revenue', 'Feed Consumed (bags)', 'Feed Cost', 'Vaccine Name', 'Vaccine Dosage', 'Vaccine Cost', 'Other Recorded Expenses', 'Total Cost', 'Recorded Revenue Less Costs', 'Margin'];
+      const rows = [['PrepAPig Farm Profit Report'], ['Batch-level costs and recorded sales only; blank costs or profit indicate incomplete records. Unallocated farm expenses excluded.'], headers];
+      const batchRows = [];
+      reportBatches.forEach(batch => {
         const pigs = pigMap.get(batch.id) || [];
-        const pigRows = pigs.length > 0 ? pigs : [{ id: '', weight: batch.current_weight }];
-        const feed = feedByBatch.get(batch.id) || { kg: 0, cost: 0 };
-        const vaccine = vaccineByBatch.get(batch.id) || { dosage: 0, cost: 0, costComplete: true, names: [] };
-        const otherExpenses = expensesByBatch.get(batch.id) || 0;
-        const sale = salesByBatch.get(String(batch.id));
-        const salePrice = Number.isFinite(Number(batch.sale_price_per_kg)) && Number(batch.sale_price_per_kg) > 0
-          ? Number(batch.sale_price_per_kg)
-          : sale && Number(sale.total_weight_kg) > 0 && Number(sale.revenue) >= 0
-            ? Number(sale.revenue) / Number(sale.total_weight_kg)
-            : NaN;
-        pigRows.forEach((pig, index) => {
-          const finalWeight = Number(pig.weight ?? batch.current_weight);
-          const revenue = Number.isFinite(salePrice) && salePrice > 0 && Number.isFinite(finalWeight) ? finalWeight * salePrice : 0;
-          const vaccineCost = vaccine.costComplete ? vaccine.cost : null;
-          const totalCost = vaccineCost === null ? null : feed.cost + vaccineCost + (index === 0 ? otherExpenses : 0);
-          const totalProfit = totalCost === null ? null : revenue - totalCost;
-          rows.push([
-            reportBatchName(batch),
-            pig.pig_identifier || '',
-            batch.breed || '',
-            sale && sale.sale_date ? sale.sale_date : (batch.updated_at || batch.created_at || ''),
-            Number.isFinite(finalWeight) ? finalWeight : '',
-            salePrice > 0 ? salePrice : '',
-            revenue || '',
-            feed.kg > 0 ? feed.kg / 50 : '',
-            feed.cost || '',
-            vaccine.names.join(', '),
-            vaccine.dosage || '',
-            vaccineCost == null ? '' : vaccineCost,
-            index === 0 ? otherExpenses : '',
-            totalCost == null ? '' : totalCost,
-            totalProfit == null ? '' : totalProfit,
-            totalProfit != null && revenue > 0 ? totalProfit / revenue : '',
-          ]);
-        });
+        const costs = recordedBatchCosts(reportData, batch.id);
+        const salesRows = (salesResult.data || []).filter(sale => String(sale.batch_id) === String(batch.id) && sale.sale_date);
+        const sumSales = key => salesRows.length && salesRows.every(row => validAmount(row[key])) ? salesRows.reduce((sum,row) => sum + Number(row[key]),0) : null;
+        const revenue = sumSales('revenue');
+        const weight = sumSales('total_weight_kg');
+        const profit = revenue !== null && costs.total !== null ? revenue - costs.total : null;
+        pigs.forEach(pig => rows.push([reportBatchName(batch), pig.pig_identifier || '', batch.breed || '', '', '', '', '', '', '', '', '', '', '', '', '', '']));
+        const row = [reportBatchName(batch), 'BATCH TOTAL', batch.breed || '', salesRows.length === 1 ? salesRows[0].sale_date : '', weight ?? '', weight > 0 && revenue !== null ? revenue / weight : '', revenue ?? '', costs.kg === null ? '' : costs.kg / 50, costs.feed ?? '', costs.names.join(', '), costs.dosage ?? '', costs.vaccine ?? '', costs.other ?? '', costs.total ?? '', profit ?? '', profit !== null && revenue > 0 ? profit / revenue : ''];
+        if (costs.total === null) row[1] = 'BATCH TOTAL — incomplete costs';
+        rows.push(row); batchRows.push(row);
       });
-      const totalRow = ['TOTALS', '', '', '', 0, 0, 0, 0, 0, '', 0, 0, 0, 0, 0, 0];
-      const allVaccineCostsAvailable = reportBatches.every((batch) => {
-        const vaccine = vaccineByBatch.get(batch.id);
-        return !vaccine || vaccine.costComplete;
+      const totalRow = ['TOTALS', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''];
+      [4,6,7,8,10,11,12,13,14].forEach(index => {
+        if (batchRows.every(row => typeof row[index] === 'number')) totalRow[index] = batchRows.reduce((sum,row) => sum + row[index],0);
       });
-      rows.slice(3).forEach((row) => {
-        [4, 5, 6, 7, 8, 10, 11, 12, 13, 14].forEach((index) => { totalRow[index] += Number(row[index]) || 0; });
-      });
-      totalRow[15] = totalRow[6] > 0 ? totalRow[14] / totalRow[6] : 0;
-      if (!allVaccineCostsAvailable) {
-        totalRow[11] = '';
-        totalRow[13] = '';
-        totalRow[14] = '';
-        totalRow[15] = '';
-      }
+      if (typeof totalRow[14] === 'number' && totalRow[6] > 0) totalRow[15] = totalRow[14] / totalRow[6];
       rows.push(totalRow);
 
       const sheet = XLSX.utils.aoa_to_sheet(rows);
@@ -1295,7 +1297,7 @@ export default function AnalyticsReportsScreen() {
                 onClick={() => setShowDateDropdown(!showDateDropdown)}
                 className="w-full px-4 py-2 bg-white/30 backdrop-blur-lg border border-white/40 rounded-xl text-sm font-semibold text-gray-900 flex items-center justify-between shadow-lg"
               >
-                {dateRange} <ChevronDown className="w-4 h-4" />
+                {dateRange.startsWith('Custom: ') ? 'Custom range' : dateRange} <ChevronDown className="w-4 h-4" />
               </button>
               {showDateDropdown && (
                 <div className="absolute top-full mt-2 w-full bg-white/90 backdrop-blur-xl border border-white/40 rounded-xl shadow-2xl overflow-hidden z-20">
@@ -1303,7 +1305,11 @@ export default function AnalyticsReportsScreen() {
                     <button
                       key={option}
                       onClick={() => {
-                        setDateRange(option);
+                        if (option === 'Custom range') openCustomRange();
+                        else {
+                          setDateRange(option);
+                          setShowCustomRange(false);
+                        }
                         setShowDateDropdown(false);
                       }}
                       className="w-full px-4 py-2 text-left text-sm text-gray-900 hover:bg-green-100/50 transition-colors"
@@ -1323,7 +1329,13 @@ export default function AnalyticsReportsScreen() {
               </button>
               {showBatchDropdown && (
                 <div className="absolute top-full mt-2 w-full bg-white/90 backdrop-blur-xl border border-white/40 rounded-xl shadow-2xl overflow-hidden z-20">
-                  {['All Batches', ...batches.map((b) => b.batch_code)].filter(Boolean).map((option) => (
+                  {[
+  'All Batches',
+  ...batches
+    .filter((b) => String(b.status || '').trim().toLowerCase() === 'active')
+    .sort((a, b) => a.batch_code.localeCompare(b.batch_code, undefined, { numeric: true }))
+    .map((b) => b.batch_code)
+].filter(Boolean).map((option) => (
                     <button
                       key={option}
                       onClick={() => {
@@ -1339,6 +1351,36 @@ export default function AnalyticsReportsScreen() {
               )}
             </div>
           </div>
+          {dateRange.startsWith('Custom: ') && (
+            <p className="mt-2 text-xs font-medium text-gray-800">{dateRange.slice(8)}</p>
+          )}
+          {showCustomRange && (
+            <div className="mt-3 rounded-xl border border-white/40 bg-white/80 p-4 shadow-lg space-y-3">
+              <h2 className="text-sm font-semibold text-gray-900">Custom date range</h2>
+              <label className="block text-sm text-gray-800">
+                Start date
+                <input type="date" value={customFrom} max={customTo || today}
+                  onChange={(event) => setCustomFrom(event.target.value)}
+                  className="mt-1 block w-full min-w-0 rounded-lg border border-gray-300 bg-white p-2 text-gray-900" />
+              </label>
+              <label className="block text-sm text-gray-800">
+                End date
+                <input type="date" value={customTo} min={customFrom || undefined} max={today}
+                  onChange={(event) => setCustomTo(event.target.value)}
+                  className="mt-1 block w-full min-w-0 rounded-lg border border-gray-300 bg-white p-2 text-gray-900" />
+              </label>
+              {!validCustomRange && <p className="text-xs text-red-700">Select valid dates in order, no later than today.</p>}
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setShowCustomRange(false)}
+                  className="flex-1 rounded-lg border border-gray-300 p-2 text-sm text-gray-800">Cancel</button>
+                <button type="button" disabled={!validCustomRange} onClick={() => {
+                  if (!validCustomRange) return;
+                  setDateRange(`Custom: ${customFrom} to ${customTo}`);
+                  setShowCustomRange(false);
+                }} className="flex-1 rounded-lg bg-green-700 p-2 text-sm font-semibold text-white disabled:opacity-50">Apply Date Range</button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Scrollable Content */}
@@ -1367,6 +1409,7 @@ export default function AnalyticsReportsScreen() {
                   ? financialLoading ? 'Calculating…' : 'Unavailable'
                   : formatCurrency(financialSummary.totalOperatingCosts)}
               </div>
+              <div className="analytics-summary-caption text-xs text-gray-600">{dateRange}</div>
             </div>
   <div className="analytics-summary-card bg-white/20 backdrop-blur-lg rounded-2xl p-4 border border-white/30 shadow-lg">
   <div className="analytics-summary-label mb-2 text-xs text-gray-700 font-semibold uppercase tracking-wide">
@@ -1635,7 +1678,7 @@ export default function AnalyticsReportsScreen() {
                 </div>
               )}
               <div className="border-t border-white/30 pt-2">
-                <div className="text-xs text-gray-600 mb-2">Consumption-basis operating costs:</div>
+                <div className="text-xs text-gray-600 mb-2">Consumption-basis operating costs — {dateRange}:</div>
                 <div className="analytics-cost-row flex items-center justify-between text-sm mb-1">
                   <span className="text-gray-700 ml-2">Feed consumed (transaction-time cost)</span>
                   <span className="analytics-financial-value text-gray-900">{financialSummary?.feedUsageCost == null ? 'Unavailable' : formatCurrency(financialSummary.feedUsageCost)}</span>
@@ -1673,14 +1716,16 @@ export default function AnalyticsReportsScreen() {
                   <span className="analytics-financial-value text-red-600">{financialSummary?.totalOperatingCosts == null ? 'Unavailable' : formatCurrency(financialSummary.totalOperatingCosts)}</span>
                 </div>
               </div>
+              <div className="analytics-cost-row flex justify-between text-sm mt-3"><span>Accumulated active batch costs (all recorded dates)</span><strong>{lifetimeCosts === null ? 'Unavailable / incomplete' : formatCurrency(lifetimeCosts)}</strong></div>
+              <p className="text-xs text-gray-600">Recorded batch-attributed costs only; unallocated farm expenses and missing lifecycle costs are excluded.</p>
               <div className="analytics-net-summary flex items-center justify-between bg-green-100/60 rounded-lg p-3 mt-3">
-                <span className="analytics-net-summary-label font-bold text-gray-900">Estimated value less consumption-basis operating costs</span>
+                <span className="analytics-net-summary-label font-bold text-gray-900">Estimated standing value less accumulated recorded batch costs</span>
                 <div className="analytics-net-summary-details text-right">
                   <div className="analytics-net-summary-amount text-2xl font-bold text-green-600">
-                    {financialSummary?.standingValueLessCosts == null ? 'Unavailable' : formatCurrency(financialSummary.standingValueLessCosts)}
+                    {lifetimeNet === null ? 'Unavailable' : formatCurrency(lifetimeNet)}
                   </div>
                   <span className="analytics-net-summary-badge px-2 py-0.5 bg-green-500 text-white rounded-full text-xs font-semibold">
-                    {financialSummary?.standingValueAvailable && financialSummary.totalRecordedCostsAvailable
+                    {lifetimeNet !== null
                       ? 'Estimate only'
                       : financialLoading ? 'Calculating estimate' : 'Estimate unavailable'}
                   </span>
@@ -1699,6 +1744,7 @@ export default function AnalyticsReportsScreen() {
                 )}
               </div>
 
+              <p className="text-xs text-gray-600 mb-2">AI analysis uses selected-period costs and current standing value, not the accumulated-cost estimate above. It is not full lifecycle profit.</p>
               {profitAiLoading && <p className="text-sm text-gray-600">Analyzing financial results…</p>}
               {profitAiError && <p className="text-sm text-amber-800">{profitAiError}</p>}
               {analysisIsOlder(profitAiResult, currentProfitKey) && <p className="text-xs text-amber-700">Previous analysis — report inputs may have changed.</p>}
@@ -1782,7 +1828,7 @@ export default function AnalyticsReportsScreen() {
 
             {/* Profit Trend */}
             <div className="bg-white/40 rounded-xl p-3">
-              <div className="text-sm font-semibold text-gray-900 mb-2">Monthly Recorded Profit</div>
+              <div className="text-sm font-semibold text-gray-900 mb-2">Monthly Recorded Ledger Balance</div>
               {profitTrend.length === 0 && <p className="text-xs text-gray-600">{financial ? 'No dated sales or expenses recorded in this period.' : 'Recorded monthly results unavailable.'}</p>}
               <ResponsiveContainer width="100%" height={120}>
                 <BarChart data={profitTrend}>
@@ -1790,7 +1836,7 @@ export default function AnalyticsReportsScreen() {
                   <XAxis dataKey="month" tick={{ fontSize: 10 }} stroke="#6B7280" />
                   <YAxis tick={{ fontSize: 10 }} stroke="#6B7280" />
                   <Tooltip />
-                  <Bar dataKey="profit" fill="#10B981" radius={[8, 8, 0, 0]} />
+                  <Bar dataKey="profit" name="Recorded ledger balance" fill="#10B981" radius={[8, 8, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
