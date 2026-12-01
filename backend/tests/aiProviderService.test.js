@@ -96,9 +96,10 @@ test('serializes a Chat Completions request to the exact endpoint and preserves 
   assert.equal(captured.url, 'https://openrouter.ai/api/v1/chat/completions');
   assert.equal(captured.headers.Authorization, 'Bearer synthetic-openrouter-secret');
   assert.equal(captured.body.model, '@preset/prep-a-pig');
-  assert.deepEqual(captured.body.messages, [{ role: 'user', content: 'verified farm data only' }]);
-  assert.deepEqual(captured.body.response_format, { type: 'json_object' });
-  assert.deepEqual(captured.body.provider, { max_price: { prompt: 0, completion: 0 }, require_parameters: true });
+  assert.equal(captured.body.messages[0].content, 'verified farm data only');
+  assert.match(captured.body.messages.at(-1).content, /Return only one valid JSON object/);
+  assert.equal(Object.hasOwn(captured.body, 'response_format'), false);
+  assert.deepEqual(captured.body.provider, { max_price: { prompt: 0, completion: 0 }, require_parameters: false });
   assert.equal(Object.hasOwn(captured.body, 'tools'), false);
   assert.equal(captured.body.stream, false);
   assert.equal(Object.hasOwn(captured.body, 'temperature'), false);
@@ -130,7 +131,7 @@ test('uses Gemini as a directly selected primary provider without re-entering fa
   assert.equal(geminiCalls, 1);
 });
 
-test('sends JSON-object mode for schema-backed OpenRouter calls and validates the result in-app', async () => {
+test('uses prompt-based JSON for schema-backed OpenRouter calls and validates the result in-app', async () => {
   let requestBody;
   const service = makeService();
   await service.request(requestArgs({
@@ -150,12 +151,12 @@ test('sends JSON-object mode for schema-backed OpenRouter calls and validates th
       return okRouterResponse('resolved/schema-model');
     },
   }));
-  assert.deepEqual(requestBody.response_format, { type: 'json_object' });
-  assert.deepEqual(requestBody.provider, { max_price: { prompt: 0, completion: 0 }, require_parameters: true });
-  assert.equal(Object.hasOwn(requestBody.response_format, 'json_schema'), false);
+  assert.equal(Object.hasOwn(requestBody, 'response_format'), false);
+  assert.match(requestBody.messages.at(-1).content, /Required JSON schema:.*"summary"/s);
+  assert.deepEqual(requestBody.provider, { max_price: { prompt: 0, completion: 0 }, require_parameters: false });
 });
 
-test('does not issue a second OpenRouter request to downgrade unsupported schema mode', async () => {
+test('uses prompt-based JSON without a second OpenRouter request for schema-backed calls', async () => {
   const requests = [];
   let validatedResponse;
   const service = makeService();
@@ -178,8 +179,9 @@ test('does not issue a second OpenRouter request to downgrade unsupported schema
   }));
 
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0].response_format, { type: 'json_object' });
-  assert.deepEqual(requests[0].provider, { max_price: { prompt: 0, completion: 0 }, require_parameters: true });
+  assert.equal(Object.hasOwn(requests[0], 'response_format'), false);
+  assert.match(requests[0].messages.at(-1).content, /Required JSON schema/);
+  assert.deepEqual(requests[0].provider, { max_price: { prompt: 0, completion: 0 }, require_parameters: false });
   assert.equal(requests[0].model, '@preset/prep-a-pig');
   assert.deepEqual(validatedResponse, { analysis: 'verified' });
   assert.equal(result.payload.candidates[0].content.parts[0].text, '{"analysis":"verified"}');
@@ -511,4 +513,25 @@ test('caller cancellation aborts OpenRouter without invoking Gemini fallback', a
   }));
   await assert.rejects(pending, (error) => error.category === 'cancelled');
   assert.equal(geminiCalls, 0);
+});
+
+test('uses a separate Gemini timeout for fallback while preserving free-only routing', async () => {
+  let geminiOptions;
+  let routerBody;
+  const service = makeService({ ...baseEnvironment, GEMINI_REQUEST_TIMEOUT_MS: '60000' }, {
+    requestGemini: async (options) => {
+      geminiOptions = options;
+      return geminiResponse();
+    },
+  });
+  await service.request(requestArgs({
+    fetchImpl: async (_url, options) => {
+      routerBody = JSON.parse(options.body);
+      return new Response(JSON.stringify({ error: { message: 'No endpoints found that can handle the requested parameters' } }), { status: 404 });
+    },
+  }));
+  assert.equal(geminiOptions.timeoutMs, 60000);
+  assert.equal(geminiOptions.maxRetries, 0);
+  assert.deepEqual(routerBody.provider, { max_price: { prompt: 0, completion: 0 }, require_parameters: false });
+  assert.equal(routerBody.model, '@preset/prep-a-pig');
 });

@@ -282,14 +282,21 @@ export const createAiProviderService = ({
     if (!messages.length) throw new AiProviderError('invalid_request', { model, requestId });
 
     const responseFormat = getJsonResponseFormat(body);
+    const generation = body.generationConfig || body.generation_config || {};
+    const schema = generation.responseJsonSchema || generation.response_json_schema;
+    const requestMessages = responseFormat
+      ? [...messages, {
+        role: 'user',
+        content: `Return only one valid JSON object matching the requested fields. Do not include markdown or commentary.${schema ? `\nRequired JSON schema: ${JSON.stringify(schema)}` : ''}`,
+      }]
+      : messages;
     const requestBody = {
-      ...(responseFormat ? { response_format: responseFormat } : {}),
       model,
-      messages,
+      messages: requestMessages,
       stream: false,
       provider: {
         max_price: { prompt: 0, completion: 0 },
-        require_parameters: true,
+        require_parameters: false,
       },
     };
     let retryCount = 0;
@@ -304,7 +311,7 @@ export const createAiProviderService = ({
       const timeout = setTimeout(() => controller.abort(new DOMException('AI provider request timed out', 'TimeoutError')), timeoutMs);
       let status = null;
       try {
-        safeLog(logger, 'info', { event: 'ai_provider_request_started', provider: 'openrouter', feature, model, requestId, attempt: attemptNumber, responseFormat: requestBody.response_format?.type || null });
+        safeLog(logger, 'info', { event: 'ai_provider_request_started', provider: 'openrouter', feature, model, requestId, attempt: attemptNumber, responseFormat: responseFormat ? 'prompt' : null });
         const response = await fetchImpl(endpoint, {
           method: 'POST', headers, body: JSON.stringify(requestBody), signal: controller.signal,
         });
@@ -396,6 +403,7 @@ export const createAiProviderService = ({
     const environment = getEnvironment();
     const config = getAiProviderConfig(environment);
     const attemptTimeoutMs = readPositiveInteger(timeoutMs ?? environment.AI_REQUEST_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, 120_000);
+    const geminiTimeoutMs = readPositiveInteger(timeoutMs ?? environment.GEMINI_REQUEST_TIMEOUT_MS, 60_000, 120_000);
     const totalTimeoutMs = readPositiveInteger(environment.AI_TOTAL_TIMEOUT_MS, 90_000, 180_000);
     const retries = 0;
     const geminiRetries = 0;
@@ -411,7 +419,7 @@ export const createAiProviderService = ({
 
     try {
       if (config.provider === 'gemini') {
-        const result = await callGemini({ model: geminiModel, baseUrl: config.geminiBaseUrl, feature, apiKey: geminiKey, body, validateResponse, fetchImpl, signal: requestSignal, timeoutMs: attemptTimeoutMs, maxRetries: geminiRetries, retryBaseDelayMs, storage });
+        const result = await callGemini({ model: geminiModel, baseUrl: config.geminiBaseUrl, feature, apiKey: geminiKey, body, validateResponse, fetchImpl, signal: requestSignal, timeoutMs: geminiTimeoutMs, maxRetries: geminiRetries, retryBaseDelayMs, storage });
         return { ...validateProviderPayload(result, validateResponse), fallbackReason: null };
       }
       if (config.provider !== 'openrouter') throw new AiProviderError('not_configured', { provider: config.provider });
@@ -462,7 +470,7 @@ export const createAiProviderService = ({
           validateResponse,
           fetchImpl,
           signal: requestSignal,
-          timeoutMs: attemptTimeoutMs,
+          timeoutMs: geminiTimeoutMs,
           maxRetries: geminiRetries,
           retryBaseDelayMs,
           storage,
