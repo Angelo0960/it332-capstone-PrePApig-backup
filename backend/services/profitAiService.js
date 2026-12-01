@@ -13,7 +13,9 @@ const parseJson = (text) => {
   }
 };
 
-export const getProfitAnalysisGenerationConfig = () => ({
+export const getProfitAnalysisGenerationConfig = (model = getGeminiModel()) => {
+  const isGemma4 = String(model || '').trim().toLowerCase().startsWith('gemma-4-');
+  return {
   responseMimeType: 'application/json',
   responseJsonSchema: {
     type: 'object',
@@ -79,9 +81,10 @@ export const getProfitAnalysisGenerationConfig = () => ({
     },
     required: ['financialPerformance', 'costEfficiency', 'profitability', 'marketPriceSensitivity', 'riskLevel', 'riskReasons', 'suggestion', 'actions', 'limitations'],
   },
-  thinkingConfig: { thinkingLevel: 'LOW' },
-  maxOutputTokens: 65_536,
-});
+  thinkingConfig: { thinkingLevel: isGemma4 ? 'MINIMAL' : 'LOW' },
+  maxOutputTokens: isGemma4 ? 32_768 : 65_536,
+  };
+};
 
 const allowedMetricReferences = new Set([
   'actualRevenue', 'recordedProfit', 'recordedCashFlow', 'recordedExpenses',
@@ -201,7 +204,7 @@ const generateProfitAnalysisUncached = async ({ context, signal, fetchImpl = fet
   const validateResponse = (structured) => validateProfitAnalysis(structured, availableMetricSet, supportedFinancialNumbers);
   const body = {
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: getProfitAnalysisGenerationConfig(),
+    generationConfig: getProfitAnalysisGenerationConfig(model),
   };
   let result;
   try {

@@ -15,7 +15,7 @@ const makeStructuredAnalysis = ({ analysis = 'The standing estimate is above rec
 });
 
 test('Gemini profit output config constrains the required JSON fields and allows adequate reasoning headroom', () => {
-  const config = getProfitAnalysisGenerationConfig();
+  const config = getProfitAnalysisGenerationConfig('gemini-3.8-flash');
 
   assert.equal(config.responseMimeType, 'application/json');
   assert.equal(config.maxOutputTokens, 65_536);
@@ -51,9 +51,28 @@ test('profit analysis sends schema-constrained Gemini JSON and parses the requir
   assert.equal(result.success, true);
   assert.equal(result.model, 'gemini-3.8-flash');
   assert.equal(result.financialPerformance.interpretation, 'Costs exceed estimated value.');
-  assert.deepEqual(request.body.generationConfig, getProfitAnalysisGenerationConfig());
+  assert.deepEqual(request.body.generationConfig, getProfitAnalysisGenerationConfig('gemini-3.8-flash'));
   assert.equal(request.maxRetries, 1);
   assert.equal(request.timeoutMs, 30_000);
+});
+
+test('Gemma 4 profit fallback sends a supported thinking level and output-token cap', async () => {
+  let request;
+  await generateProfitAnalysis({
+    context: { financialIndicators: {} },
+    apiKey: 'synthetic-gemini-key',
+    model: 'gemma-4-31b-it',
+    requestGemini: async (options) => {
+      request = options;
+      return { payload: { modelVersion: 'gemma-4-31b-it', candidates: [{
+        finishReason: 'STOP',
+        content: { parts: [{ text: JSON.stringify(makeStructuredAnalysis()) }] },
+      }] } };
+    },
+  });
+
+  assert.equal(request.body.generationConfig.thinkingConfig.thinkingLevel, 'MINIMAL');
+  assert.equal(request.body.generationConfig.maxOutputTokens, 32_768);
 });
 
 test('profit analysis uses the centralized OpenRouter provider and preserves deterministic context', async () => {
