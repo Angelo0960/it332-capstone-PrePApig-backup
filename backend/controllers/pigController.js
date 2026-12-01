@@ -9,18 +9,58 @@ const mutatePig = async (ownerId, action, pigId, pig) => {
         p_pig_id: pigId,
         p_pig: pig,
     });
+
     if (error) {
         if (error.code === 'P0001' && /not found/i.test(String(error.message || ''))) error.statusCode = 404;
+
         if (error.code === 'PGRST202' || error.code === '42883') {
             error.statusCode = 503;
             error.message = 'Atomic pig mutation migration is not configured. Run backend/config/migrations/20261102_atomic_sales_and_pig_aggregates.sql in Supabase SQL Editor, then retry.';
         }
+
         throw error;
     }
+
     return data;
 };
 
 // ===== BATCH CRUD =====
+export const getNextBatchId = async (req, res) => {
+    try {
+        const { data, error } = await supabase
+            .from('pig_identifier_batch_counters')
+            .select('last_batch_number')
+            .eq('scope_owner_id', req.user.id)
+            .maybeSingle();
+
+        if (error) throw error;
+
+        const nextNumber = Number(data?.last_batch_number ?? 0) + 1;
+
+        if (nextNumber > 999) {
+            return res.status(409).json({
+                success: false,
+                message: 'Batch ID sequence exhausted.'
+            });
+        }
+
+        return res.json({
+            success: true,
+            data: {
+                batch_number: nextNumber,
+                batch_code: `Batch-${String(nextNumber).padStart(2, '0')}`,
+                pig_id_prefix: `PIG-${String(nextNumber).padStart(3, '0')}`
+            }
+        });
+    } catch (error) {
+        console.error('Error fetching next batch ID:', error);
+
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to retrieve next batch ID.'
+        });
+    }
+};
 
 export const createBatch = async (req, res) => {
     try {

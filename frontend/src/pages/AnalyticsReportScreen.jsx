@@ -1361,22 +1361,28 @@ export default function AnalyticsReportsScreen() {
               </div>
             </div>
             <div className="analytics-summary-card bg-white/20 backdrop-blur-lg rounded-2xl p-4 border border-white/30 shadow-lg">
-              <div className="analytics-summary-label mb-2 text-xs text-gray-700 font-semibold uppercase tracking-wide">Operating costs (period; inventory purchases excluded)</div>
+              <div className="analytics-summary-label mb-2 text-xs text-gray-700 font-semibold uppercase tracking-wide">Operating costs</div>
               <div className="analytics-summary-value font-bold text-gray-900">
                 {financialSummary?.totalOperatingCosts == null
                   ? financialLoading ? 'Calculating…' : 'Unavailable'
                   : formatCurrency(financialSummary.totalOperatingCosts)}
               </div>
             </div>
-            <div className="analytics-summary-card bg-white/20 backdrop-blur-lg rounded-2xl p-4 border border-white/30 shadow-lg">
-              <div className="analytics-summary-label mb-2 text-xs text-gray-700 font-semibold uppercase tracking-wide">Batches</div>
-              <div className="analytics-summary-value font-bold text-gray-900">
-                {selectedBatch === 'All Batches' ? batches.length : 1}
-              </div>
-              <div className="analytics-summary-caption text-xs text-gray-600">
-                {selectedBatch === 'All Batches' ? 'Total batches' : selectedBatch}
-              </div>
-            </div>
+  <div className="analytics-summary-card bg-white/20 backdrop-blur-lg rounded-2xl p-4 border border-white/30 shadow-lg">
+  <div className="analytics-summary-label mb-2 text-xs text-gray-700 font-semibold uppercase tracking-wide">
+    Batches
+  </div>
+
+  <div className="analytics-summary-value font-bold text-gray-900">
+    {batches.filter(batch =>
+      String(batch.status).toLowerCase() === 'active'
+    ).length}
+  </div>
+
+  <div className="analytics-summary-caption text-xs text-gray-600">
+    Active batches
+  </div>
+</div>
           </div>
 
           <BatchGrowthChart
