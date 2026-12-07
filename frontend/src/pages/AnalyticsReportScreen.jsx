@@ -1521,19 +1521,58 @@ export default function AnalyticsReportsScreen() {
                     {aiAnalysis.provider === 'local-reference-fallback' || !aiAnalysis.analytics ? 'Source-based review' : 'AI-assisted review'}
                   </span>
                 </div>
-                <div className="space-y-4">
-                  <section>
-                    <p className="mt-1 max-w-3xl whitespace-pre-line text-left text-sm leading-6 text-gray-700">{priceAnalytics.descriptive}</p>
-                  </section>
-                  <section>
-                    <p className="mt-1 max-w-3xl whitespace-pre-line text-left text-sm leading-6 text-gray-700">{priceAnalytics.diagnostic}</p>
-                  </section>
-                  {priceAnalytics.prescriptive && (
-                    <section>
-                      <p className="mt-1 max-w-3xl whitespace-pre-line text-left text-sm leading-6 text-gray-700">{priceAnalytics.prescriptive}</p>
-                    </section>
-                  )}
-                </div>
+                
+<div className="space-y-5">
+
+  {/* Market Conditions */}
+  <section>
+    <h4 className="mb-2 text-sm font-bold text-gray-800">
+      Market Conditions
+    </h4>
+
+    <p className="whitespace-pre-line text-left text-sm leading-7 text-gray-700">
+      {priceAnalytics.descriptive}
+    </p>
+  </section>
+
+  {/* Market Interpretation */}
+  <section>
+    <h4 className="mb-2 text-sm font-bold text-gray-800">
+      Market Interpretation
+    </h4>
+
+    <p className="whitespace-pre-line text-left text-sm leading-7 text-gray-700">
+      {priceAnalytics.diagnostic}
+    </p>
+  </section>
+
+  {/* Recommendations */}
+  {priceAnalytics.prescriptive && (
+    <section>
+      <h4 className="mb-2 text-sm font-bold text-[#ad1457]">
+        Recommendations
+      </h4>
+
+      <ul className="list-disc space-y-2 pl-5 text-sm leading-6 text-gray-700">
+        {priceAnalytics.prescriptive
+          .split(/\r?\n/)
+          .map((item) =>
+            item
+              .replace(/^\s*(?:[-•*]|\d+[.)])\s*/, '')
+              .trim()
+          )
+          .filter(Boolean)
+          .map((recommendation, index) => (
+            <li key={index}>
+              {recommendation}
+            </li>
+          ))}
+      </ul>
+    </section>
+  )}
+
+</div>
+
                 {aiAnalysis.sources?.length > 0 && (
                   <p className="mt-3 text-[10px] text-gray-500">Verified official records cited: {aiAnalysis.sources.length}</p>
                 )}
