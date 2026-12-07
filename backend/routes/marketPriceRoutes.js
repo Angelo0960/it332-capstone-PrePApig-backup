@@ -132,7 +132,7 @@ marketPriceRouter.post('/pigs/ai-analysis', authMiddleware, rateLimit({ limit: 5
       feature: 'pig_price_analysis',
       model: cacheModel,
       cacheScope: [...locations].sort((a, b) => a.localeCompare(b)).join('|'),
-      promptVersion: 'pig-price-analysis-v4-official-records-no-search',
+      promptVersion: 'pig-price-analysis-v5-market-outlook',
       sourceData: { locations, provincialReference, localPricePoints },
       generate: () => generatePigPriceAnalysis({ locations, provincialReference, localPricePoints }),
     });
